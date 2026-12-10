@@ -1150,15 +1150,21 @@ private:
                                  state->ready.notify_all();
                              });
 
+            bool superseded{false};
             {
                 const std::scoped_lock lock{state->mutex};
-                if(state->aborted || state->requestSequence != sequence) {
-                    reply->abort();
-                    reply->deleteLater();
-                    return;
+                superseded = state->aborted || state->requestSequence != sequence;
+                if(!superseded) {
+                    state->reply = reply;
+                    state->requestPosted = false;
                 }
-                state->reply = reply;
-                state->requestPosted = false;
+            }
+            if(superseded) {
+                // Outside the lock: abort() emits finished() synchronously on this thread, and
+                // the finished handler locks the same mutex.
+                reply->abort();
+                reply->deleteLater();
+                return;
             }
             state->ready.notify_all();
         });

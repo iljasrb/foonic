@@ -1414,16 +1414,6 @@ public:
         return m_inner ? m_inner->readAudio(bytes) : ReadResult::endOfStream();
     }
 
-    [[nodiscard]] bool allowsConcurrentDecoding() const override
-    {
-        // Fooyin primes the next track through this decoder near the end of the current one.
-        // The plugin setting (on by default) gates that priming: with it off, fooyin plays the
-        // next track with a plain load instead of a prepared gapless stream.
-        const auto priming = m_settings ? m_settings->value(QStringLiteral("Subsonic/GaplessPriming")) : QVariant{};
-        const bool primingEnabled = !priming.isValid() || priming.toBool();
-        return primingEnabled && m_inner && m_inner->allowsConcurrentDecoding();
-    }
-
     [[nodiscard]] QStringList takeWarnings() override
     {
         return m_inner ? m_inner->takeWarnings() : QStringList{};

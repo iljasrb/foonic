@@ -66,7 +66,6 @@ private:
     QSpinBox* m_sessionCache;
     QSpinBox* m_coverArtSize;
     QCheckBox* m_scrobble;
-    QCheckBox* m_gaplessPriming;
     QComboBox* m_authMode;
     QLineEdit* m_apiKey;
 };
@@ -89,7 +88,6 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
     , m_sessionCache{new QSpinBox{this}}
     , m_coverArtSize{new QSpinBox{this}}
     , m_scrobble{new QCheckBox{tr("Report now playing and play counts to the server"), this}}
-    , m_gaplessPriming{new QCheckBox{tr("Prime next track for gapless transitions"), this}}
     , m_authMode{new QComboBox{this}}
     , m_apiKey{new QLineEdit{this}}
 {
@@ -147,15 +145,11 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
     m_coverArtSize->setSingleStep(64);
     m_coverArtSize->setSuffix(u" px"_s);
     m_coverArtSize->setToolTip(tr("Cover art size requested from the server. Larger means sharper but heavier."));
-    m_gaplessPriming->setToolTip(
-        tr("Let fooyin prepare the next Subsonic track ahead for gapless playback. Turn this off if "
-           "the next track occasionally repeats its first moment."));
     auto* playbackForm = new QFormLayout;
     playbackForm->addRow(tr("Stream format"), m_format);
     playbackForm->addRow(tr("Max bitrate"), m_maxBitRate);
     playbackForm->addRow(tr("Session cache"), m_sessionCache);
     playbackForm->addRow({}, m_scrobble);
-    playbackForm->addRow({}, m_gaplessPriming);
 
     auto* playbackGroup = new QGroupBox{tr("Playback"), this};
     playbackGroup->setLayout(playbackForm);
@@ -242,7 +236,6 @@ void SubsonicSettingsPageWidget::load(const SubsonicSettings& settings)
     m_sessionCache->setValue(settings.sessionCacheMb);
     m_coverArtSize->setValue(settings.coverArtSize);
     m_scrobble->setChecked(settings.scrobblePlays);
-    m_gaplessPriming->setChecked(settings.gaplessPriming);
     setTestStatus({});
     updateBitRateState();
 
@@ -263,7 +256,6 @@ void SubsonicSettingsPageWidget::apply()
     settings.sessionCacheMb         = m_sessionCache->value();
     settings.coverArtSize           = m_coverArtSize->value();
     settings.scrobblePlays          = m_scrobble->isChecked();
-    settings.gaplessPriming         = m_gaplessPriming->isChecked();
 
     saveSubsonicSettings(m_settings, settings);
     // Persist immediately so the choice survives an unclean exit (the core only flushes every 5 minutes).

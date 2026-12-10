@@ -34,7 +34,6 @@ struct SubsonicSettings
     int sessionCacheMb{2048};          // disk cache for the current session, shared by all playback devices
     int coverArtSize{300};             // cover art requested from the server, in px
     bool scrobblePlays{true};          // report now-playing + play counts back to the server
-    bool gaplessPriming{true};         // let fooyin prime this decoder as a gapless candidate
 
     [[nodiscard]] bool isValid() const
     {
@@ -73,7 +72,6 @@ inline void registerSubsonicSettings(SettingsManager* settings)
     settings->createSetting(QStringLiteral("Subsonic/SessionCacheMb"), 2048);
     settings->createSetting(QStringLiteral("Subsonic/CoverArtSize"), 300);
     settings->createSetting(QStringLiteral("Subsonic/ScrobblePlays"), true);
-    settings->createSetting(QStringLiteral("Subsonic/GaplessPriming"), true);
     settings->createSetting(QStringLiteral("Subsonic/ArtistSort"), 0);
     settings->createSetting(QStringLiteral("Subsonic/AlbumSort"), 0);
     settings->createSetting(QStringLiteral("Subsonic/PlaylistSort"), 0);
@@ -104,8 +102,6 @@ inline SubsonicSettings loadSubsonicSettings(SettingsManager* settings)
     result.sessionCacheMb    = std::clamp(settings->value(QStringLiteral("Subsonic/SessionCacheMb")).toInt(), 128, 16384);
     result.coverArtSize      = std::clamp(settings->value(QStringLiteral("Subsonic/CoverArtSize")).toInt(), 64, 2000);
     result.scrobblePlays     = settings->value(QStringLiteral("Subsonic/ScrobblePlays")).toBool();
-    const auto gaplessPriming = settings->value(QStringLiteral("Subsonic/GaplessPriming"));
-    result.gaplessPriming     = !gaplessPriming.isValid() || gaplessPriming.toBool();
     return result;
 }
 
@@ -124,6 +120,5 @@ inline void saveSubsonicSettings(SettingsManager* settings, const SubsonicSettin
     settings->set(QStringLiteral("Subsonic/SessionCacheMb"), subsonic.sessionCacheMb);
     settings->set(QStringLiteral("Subsonic/CoverArtSize"), subsonic.coverArtSize);
     settings->set(QStringLiteral("Subsonic/ScrobblePlays"), subsonic.scrobblePlays);
-    settings->set(QStringLiteral("Subsonic/GaplessPriming"), subsonic.gaplessPriming);
 }
 } // namespace Fooyin::Subsonic

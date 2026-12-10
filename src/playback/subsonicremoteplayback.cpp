@@ -47,7 +47,8 @@
 using namespace Qt::StringLiterals;
 
 namespace {
-constexpr auto OpenHeaderTimeout = std::chrono::seconds{10};
+// Fooyin's default for Engine/RemoteOpenTimeoutMs; used only when the setting is unset here.
+constexpr auto FooyinDefaultRemoteOpenTimeout = std::chrono::milliseconds{8000};
 constexpr int MaxStreamRetries = 3;
 constexpr int StreamRetryDelayMs = 500;
 // A dropped link does not reset the socket, so QNAM keeps the reply "in progress" and a blocked read
@@ -69,6 +70,17 @@ qint64 monotonicMs()
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+// Fooyin's own remote open timeout. The user's Engine/RemoteOpenTimeoutMs setting governs our
+// devices exactly as it governs fooyin's built-in remote device; fall back to fooyin's default.
+std::chrono::milliseconds fooyinRemoteOpenTimeout(Fooyin::SettingsManager* settings)
+{
+    qint64 ms = settings ? settings->value(QStringLiteral("Engine/RemoteOpenTimeoutMs")).toLongLong() : 0;
+    if(ms <= 0) {
+        ms = FooyinDefaultRemoteOpenTimeout.count();
+    }
+    return std::chrono::milliseconds{std::max<qint64>(ms, 1000)};
 }
 
 // Diagnostics: identifies each device instance and request in the debug log.
@@ -371,7 +383,7 @@ class SubsonicStreamDevice : public QIODevice, public RemoteStreamDevice
 public:
     SubsonicStreamDevice(std::shared_ptr<QNetworkAccessManager> network, QUrl url, bool ignoreSslErrors,
                          std::shared_ptr<SubsonicBufferMonitor> monitor, std::shared_ptr<CacheEntry> entry,
-                         QObject* parent = nullptr)
+                         std::chrono::milliseconds openTimeout, QObject* parent = nullptr)
         : QIODevice{parent}
         , m_network{std::move(network)}
         , m_url{std::move(url)}
@@ -379,6 +391,7 @@ public:
         , m_ignoreSslErrors{ignoreSslErrors}
         , m_monitor{std::move(monitor)}
         , m_state{std::make_shared<StreamState>()}
+        , m_openTimeout{openTimeout}
     {
         m_state->entry = std::move(entry);
     }
@@ -397,6 +410,12 @@ public:
     {
         const std::scoped_lock lock{m_state->mutex};
         return !m_state->canSeek();
+    }
+
+    // The URL must never be re-opened by a decoder: all reads go through this device.
+    [[nodiscard]] bool shouldExposePathToDecoder() const override
+    {
+        return false;
     }
 
     [[nodiscard]] qint64 size() const override
@@ -569,7 +588,7 @@ public:
         {
             std::unique_lock lock{m_state->mutex};
             if(!complete && m_state->total < 0) {
-                m_state->ready.wait_for(lock, OpenHeaderTimeout, [this] {
+                m_state->ready.wait_for(lock, m_openTimeout, [this] {
                     return m_state->headersProcessed || m_state->streamEnded || !m_state->error.isEmpty();
                 });
             }
@@ -1202,6 +1221,7 @@ private:
     bool m_ignoreSslErrors;
     std::shared_ptr<SubsonicBufferMonitor> m_monitor;
     std::shared_ptr<StreamState> m_state;
+    std::chrono::milliseconds m_openTimeout;
     int m_id{nextDeviceId()};
     std::atomic<int> m_requests{0}; // touched from both the decoder and the network thread
     QElapsedTimer m_clock;
@@ -1236,16 +1256,16 @@ public:
             return m_fallback->createStreamSource(url);
         }
 
-        const bool complete = cacheEntry->complete();
         const auto ignoreSsl
             = m_settings && m_settings->value(QStringLiteral("Subsonic/IgnoreSslErrors")).toBool();
+        const auto openTimeout = fooyinRemoteOpenTimeout(m_settings);
 
         RemoteStreamSource source;
         auto device = std::make_unique<SubsonicStreamDevice>(m_network, url, ignoreSsl, m_monitor,
-                                                             std::move(cacheEntry));
+                                                             std::move(cacheEntry), openTimeout);
         source.remoteDevice = device.get();
         source.device       = std::move(device);
-        source.openTimeout  = complete ? std::chrono::milliseconds{0} : std::chrono::milliseconds{8000};
+        source.openTimeout  = openTimeout;
         return source;
     }
 
@@ -1260,9 +1280,8 @@ private:
 class SubsonicDecoder : public AudioDecoder
 {
 public:
-    SubsonicDecoder(DecoderCreator innerCreator, SettingsManager* settings)
+    explicit SubsonicDecoder(DecoderCreator innerCreator)
         : m_innerCreator{std::move(innerCreator)}
-        , m_settings{settings}
     { }
 
     [[nodiscard]] QStringList extensions() const override
@@ -1288,12 +1307,15 @@ public:
     std::optional<AudioFormat> init(const AudioSource& source, const Track& track, DecoderOptions options) override
     {
         m_inner.reset();
-        m_started  = false;
-        m_seekable = false;
+        m_started     = false;
+        m_seekable    = false;
+        m_sourceTrack = Track{};
 
         if(!source.device || !isSubsonicStreamUrl(QUrl{source.filepath}) || !m_innerCreator) {
             return {};
         }
+
+        m_sourceTrack = track;
 
         m_inner = m_innerCreator();
         if(!m_inner) {
@@ -1307,13 +1329,20 @@ public:
             streamDevice->setReadCancellationToken(abortToken());
         }
 
-        AudioSource innerSource = source;
-        innerSource.filepath.clear(); // let FFmpeg probe the content, never re-open the URL
-
+        // Hand the inner decoder the real track and source: the device hides the URL from it
+        // (shouldExposePathToDecoder), and fooyin's remote-track handling then fills in exact
+        // stream properties. The API duration is whole seconds, so clear it for direct streams
+        // and let FFmpeg derive the exact duration from the container; the engine adopts it via
+        // changedTrack(). Transcoded streams keep the API duration because their container
+        // size/duration is only an estimate.
         Track innerTrack = track;
-        innerTrack.setFilePath(QStringLiteral("/foonic/subsonic-stream"));
+        const bool transcoded
+            = QUrlQuery{source.filepath}.queryItemValue(u"estimateContentLength"_s) == u"true"_s;
+        if(!transcoded) {
+            innerTrack.setDuration(0);
+        }
 
-        const auto format = m_inner->init(innerSource, innerTrack, options);
+        const auto format = m_inner->init(source, innerTrack, options);
         if(!format) {
             qCWarning(SUBSONIC) << "decoder init failed on stream" << (streamDevice ? streamDevice->id() : -1);
             m_inner.reset();
@@ -1323,7 +1352,9 @@ public:
                           << m_inner->isSeekable() << "concurrent" << m_inner->allowsConcurrentDecoding()
                           << "prebufferMs" << m_inner->playbackPrebufferMs();
 
-        m_seekable = m_inner->isSeekable() && source.device && !source.device->isSequential();
+        // The inner decoder already derives seekability from this device during probing
+        // (its AVIO seek callback exists only for a known-size, non-sequential device).
+        m_seekable = m_inner->isSeekable();
         return format;
     }
 
@@ -1379,13 +1410,10 @@ public:
 
     [[nodiscard]] int playbackPrebufferMs() const override
     {
-        // Keep the engine's remote resume threshold in sync without overriding fooyin's global
-        // Engine/RemotePrebufferMs setting for every other remote source.
-        const int configured = m_settings
-            ? std::clamp(m_settings->value(QStringLiteral("Subsonic/RemotePrebufferMs")).toInt(), 100, 10000)
-            : 0;
-        const int inner = m_inner ? m_inner->playbackPrebufferMs() : 0;
-        return std::max(inner, configured);
+        // Forwarded unchanged. Fooyin's own Engine/RemotePrebufferMs governs remote resume
+        // buffering; imposing a floor here would also force fooyin's simple-seek path on every
+        // seek, bypassing the user's fooyin seek crossfade settings.
+        return m_inner ? m_inner->playbackPrebufferMs() : 0;
     }
 
     [[nodiscard]] QStringList takeWarnings() override
@@ -1400,7 +1428,20 @@ public:
 
     [[nodiscard]] Track changedTrack() const override
     {
-        return m_inner ? m_inner->changedTrack() : Track{};
+        Track changed = m_inner ? m_inner->changedTrack() : Track{};
+        if(!changed.isValid()) {
+            return changed;
+        }
+
+        // The engine adopts this track wholesale, so keep the identity playback started with,
+        // and never let an exact-duration probe on a live/chunked stream erase the API duration.
+        if(!m_sourceTrack.filepath().isEmpty()) {
+            changed.setFilePath(m_sourceTrack.filepath());
+        }
+        if(changed.duration() == 0) {
+            changed.setDuration(m_sourceTrack.duration());
+        }
+        return changed;
     }
 
     [[nodiscard]] std::optional<TimedTrackChange> takeTimedTrackChange() override
@@ -1436,8 +1477,8 @@ protected:
 
 private:
     DecoderCreator m_innerCreator;
-    SettingsManager* m_settings;
     std::unique_ptr<AudioDecoder> m_inner;
+    Track m_sourceTrack;
     bool m_seekable{false};
     bool m_started{false};
 };
@@ -1473,12 +1514,10 @@ std::shared_ptr<SubsonicBufferMonitor> registerSubsonicRemotePlayback(
         return monitor;
     }
 
-    loader->addDecoder(
-        u"Foonic Remote"_s, [ffmpeg, settings] { return std::make_unique<SubsonicDecoder>(ffmpeg, settings); }, 0);
+    // Priority 0 is only the initial placement. Fooyin restores the user's saved decoder order
+    // (Engine/DecoderState) after plugins initialise; do not fight it on every startup.
+    loader->addDecoder(u"Foonic Remote"_s, [ffmpeg] { return std::make_unique<SubsonicDecoder>(ffmpeg); }, 0);
 
-    // fooyin restores the decoder order from saved settings after plugins initialise, which can
-    // shuffle us behind FFmpeg. Put ourselves back in front once the event loop is running.
-    QTimer::singleShot(0, [loader] { loader->changeDecoderIndex(u"Foonic Remote"_s, 0); });
     return monitor;
 }
 } // namespace Fooyin::Subsonic

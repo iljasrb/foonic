@@ -20,10 +20,10 @@ class SubsonicBufferMonitor;
 /*!
  * Makes Subsonic HTTP streams seekable/pausable.
  *
- * fooyin forces remote (http/https) tracks to be non-seekable, and its default remote device is
- * sequential. This installs a seekable HTTP-Range device through a custom RemoteSourceProvider and
- * registers a decoder that wraps fooyin's own FFmpeg decoder, handing it that device plus a
- * non-remote track copy so the "remote => not seekable" rule is not applied.
+ * Fooyin's default remote device is sequential. This installs a seekable HTTP-Range device
+ * through a custom RemoteSourceProvider (hiding the URL from decoders via
+ * shouldExposePathToDecoder) and registers a decoder that wraps fooyin's own FFmpeg decoder,
+ * handing it that device with the real track so fooyin's remote-stream handling applies.
  *
  * Devices and the next-track prefetcher share @p cache, so a track is downloaded once and a
  * prefetched next track starts without buffering. Returns the monitor that devices publish to.

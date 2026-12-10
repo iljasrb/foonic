@@ -64,7 +64,6 @@ private:
     QSpinBox* m_maxBitRate;
     QLineEdit* m_libraryDir;
     QSpinBox* m_sessionCache;
-    QSpinBox* m_remotePrebuffer;
     QSpinBox* m_coverArtSize;
     QCheckBox* m_scrobble;
     QComboBox* m_authMode;
@@ -87,7 +86,6 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
     , m_maxBitRate{new QSpinBox{this}}
     , m_libraryDir{new QLineEdit{this}}
     , m_sessionCache{new QSpinBox{this}}
-    , m_remotePrebuffer{new QSpinBox{this}}
     , m_coverArtSize{new QSpinBox{this}}
     , m_scrobble{new QCheckBox{tr("Report now playing and play counts to the server"), this}}
     , m_authMode{new QComboBox{this}}
@@ -143,11 +141,6 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
     m_sessionCache->setSuffix(u" MB"_s);
     m_sessionCache->setToolTip(tr("Disk cache for Subsonic playback during this session. A larger cache keeps "
                                   "more played tracks available for instant replay. Files are removed when fooyin exits."));
-    m_remotePrebuffer->setRange(100, 10000);
-    m_remotePrebuffer->setSingleStep(100);
-    m_remotePrebuffer->setSuffix(u" ms"_s);
-    m_remotePrebuffer->setToolTip(
-        tr("Audio buffered before playback resumes after a remote seek. Raise it on a slow network."));
     m_coverArtSize->setRange(64, 2000);
     m_coverArtSize->setSingleStep(64);
     m_coverArtSize->setSuffix(u" px"_s);
@@ -156,7 +149,6 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
     playbackForm->addRow(tr("Stream format"), m_format);
     playbackForm->addRow(tr("Max bitrate"), m_maxBitRate);
     playbackForm->addRow(tr("Session cache"), m_sessionCache);
-    playbackForm->addRow(tr("Remote prebuffer"), m_remotePrebuffer);
     playbackForm->addRow({}, m_scrobble);
 
     auto* playbackGroup = new QGroupBox{tr("Playback"), this};
@@ -242,7 +234,6 @@ void SubsonicSettingsPageWidget::load(const SubsonicSettings& settings)
     m_maxBitRate->setValue(settings.maxBitRate);
     m_libraryDir->setText(settings.libraryDir);
     m_sessionCache->setValue(settings.sessionCacheMb);
-    m_remotePrebuffer->setValue(settings.remotePrebufferMs);
     m_coverArtSize->setValue(settings.coverArtSize);
     m_scrobble->setChecked(settings.scrobblePlays);
     setTestStatus({});
@@ -263,7 +254,6 @@ void SubsonicSettingsPageWidget::apply()
     settings.maxBitRate   = (settings.format == "raw"_L1) ? 0 : m_maxBitRate->value();
     settings.libraryDir   = m_libraryDir->text().trimmed();
     settings.sessionCacheMb         = m_sessionCache->value();
-    settings.remotePrebufferMs      = m_remotePrebuffer->value();
     settings.coverArtSize           = m_coverArtSize->value();
     settings.scrobblePlays          = m_scrobble->isChecked();
 

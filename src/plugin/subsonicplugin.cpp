@@ -62,8 +62,7 @@ void SubsonicPlugin::initialise(const CorePluginContext& context)
                                                        context.library, this};
 
     qCInfo(SUBSONIC) << "settings: format" << settings.format << "maxBitRate" << settings.maxBitRate
-                     << "sessionCacheMb" << settings.sessionCacheMb << "remotePrebufferMs"
-                     << settings.remotePrebufferMs;
+                     << "sessionCacheMb" << settings.sessionCacheMb;
 }
 
 void SubsonicPlugin::initialise(const GuiPluginContext& context)

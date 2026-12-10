@@ -33,8 +33,6 @@ struct SubsonicSettings
     QString libraryDir;                // albums/songs downloaded here are added to the fooyin library
     int sessionCacheMb{2048};          // disk cache for the current session, shared by playback and prefetch
     int remotePrebufferMs{400};        // decoded audio the engine wants buffered before resuming after a seek
-    bool seekFadeEnabled{true};        // fade out/in around remote seeks
-    int seekFadeMs{200};               // seek fade length
     int coverArtSize{300};             // cover art requested from the server, in px
     bool scrobblePlays{true};          // report now-playing + play counts back to the server
 
@@ -74,8 +72,6 @@ inline void registerSubsonicSettings(SettingsManager* settings)
     settings->createSetting(QStringLiteral("Subsonic/LibraryDir"), defaultLibraryDir());
     settings->createSetting(QStringLiteral("Subsonic/SessionCacheMb"), 2048);
     settings->createSetting(QStringLiteral("Subsonic/RemotePrebufferMs"), 400);
-    settings->createSetting(QStringLiteral("Subsonic/SeekFadeEnabled"), true);
-    settings->createSetting(QStringLiteral("Subsonic/SeekFadeMs"), 200);
     settings->createSetting(QStringLiteral("Subsonic/CoverArtSize"), 300);
     settings->createSetting(QStringLiteral("Subsonic/ScrobblePlays"), true);
     settings->createSetting(QStringLiteral("Subsonic/ArtistSort"), 0);
@@ -107,8 +103,6 @@ inline SubsonicSettings loadSubsonicSettings(SettingsManager* settings)
     }
     result.sessionCacheMb    = std::clamp(settings->value(QStringLiteral("Subsonic/SessionCacheMb")).toInt(), 128, 16384);
     result.remotePrebufferMs = std::clamp(settings->value(QStringLiteral("Subsonic/RemotePrebufferMs")).toInt(), 100, 10000);
-    result.seekFadeEnabled   = settings->value(QStringLiteral("Subsonic/SeekFadeEnabled")).toBool();
-    result.seekFadeMs        = std::clamp(settings->value(QStringLiteral("Subsonic/SeekFadeMs")).toInt(), 0, 5000);
     result.coverArtSize      = std::clamp(settings->value(QStringLiteral("Subsonic/CoverArtSize")).toInt(), 64, 2000);
     result.scrobblePlays     = settings->value(QStringLiteral("Subsonic/ScrobblePlays")).toBool();
     return result;
@@ -128,8 +122,6 @@ inline void saveSubsonicSettings(SettingsManager* settings, const SubsonicSettin
     settings->set(QStringLiteral("Subsonic/LibraryDir"), subsonic.libraryDir);
     settings->set(QStringLiteral("Subsonic/SessionCacheMb"), subsonic.sessionCacheMb);
     settings->set(QStringLiteral("Subsonic/RemotePrebufferMs"), subsonic.remotePrebufferMs);
-    settings->set(QStringLiteral("Subsonic/SeekFadeEnabled"), subsonic.seekFadeEnabled);
-    settings->set(QStringLiteral("Subsonic/SeekFadeMs"), subsonic.seekFadeMs);
     settings->set(QStringLiteral("Subsonic/CoverArtSize"), subsonic.coverArtSize);
     settings->set(QStringLiteral("Subsonic/ScrobblePlays"), subsonic.scrobblePlays);
 }

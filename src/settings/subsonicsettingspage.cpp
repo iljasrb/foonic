@@ -65,8 +65,6 @@ private:
     QLineEdit* m_libraryDir;
     QSpinBox* m_sessionCache;
     QSpinBox* m_remotePrebuffer;
-    QCheckBox* m_seekFade;
-    QSpinBox* m_seekFadeMs;
     QSpinBox* m_coverArtSize;
     QCheckBox* m_scrobble;
     QComboBox* m_authMode;
@@ -90,8 +88,6 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
     , m_libraryDir{new QLineEdit{this}}
     , m_sessionCache{new QSpinBox{this}}
     , m_remotePrebuffer{new QSpinBox{this}}
-    , m_seekFade{new QCheckBox{tr("Fade seek"), this}}
-    , m_seekFadeMs{new QSpinBox{this}}
     , m_coverArtSize{new QSpinBox{this}}
     , m_scrobble{new QCheckBox{tr("Report now playing and play counts to the server"), this}}
     , m_authMode{new QComboBox{this}}
@@ -152,28 +148,15 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
     m_remotePrebuffer->setSuffix(u" ms"_s);
     m_remotePrebuffer->setToolTip(
         tr("Audio buffered before playback resumes after a remote seek. Raise it on a slow network."));
-    m_seekFade->setToolTip(tr("Fade out at the current position and fade in at the new one when seeking."));
-    m_seekFadeMs->setRange(0, 2000);
-    m_seekFadeMs->setSingleStep(50);
-    m_seekFadeMs->setSuffix(u" ms"_s);
     m_coverArtSize->setRange(64, 2000);
     m_coverArtSize->setSingleStep(64);
     m_coverArtSize->setSuffix(u" px"_s);
     m_coverArtSize->setToolTip(tr("Cover art size requested from the server. Larger means sharper but heavier."));
-    auto* fadeRow = new QHBoxLayout;
-    fadeRow->addWidget(m_seekFade);
-    fadeRow->addWidget(m_seekFadeMs);
-    fadeRow->addStretch();
-    auto updateFadeState = [this] { m_seekFadeMs->setEnabled(m_seekFade->isChecked()); };
-    connect(m_seekFade, &QCheckBox::toggled, this, updateFadeState);
-    updateFadeState();
-
     auto* playbackForm = new QFormLayout;
     playbackForm->addRow(tr("Stream format"), m_format);
     playbackForm->addRow(tr("Max bitrate"), m_maxBitRate);
     playbackForm->addRow(tr("Session cache"), m_sessionCache);
     playbackForm->addRow(tr("Remote prebuffer"), m_remotePrebuffer);
-    playbackForm->addRow(tr("Seek fade"), fadeRow);
     playbackForm->addRow({}, m_scrobble);
 
     auto* playbackGroup = new QGroupBox{tr("Playback"), this};
@@ -260,8 +243,6 @@ void SubsonicSettingsPageWidget::load(const SubsonicSettings& settings)
     m_libraryDir->setText(settings.libraryDir);
     m_sessionCache->setValue(settings.sessionCacheMb);
     m_remotePrebuffer->setValue(settings.remotePrebufferMs);
-    m_seekFade->setChecked(settings.seekFadeEnabled);
-    m_seekFadeMs->setValue(settings.seekFadeMs);
     m_coverArtSize->setValue(settings.coverArtSize);
     m_scrobble->setChecked(settings.scrobblePlays);
     setTestStatus({});
@@ -283,8 +264,6 @@ void SubsonicSettingsPageWidget::apply()
     settings.libraryDir   = m_libraryDir->text().trimmed();
     settings.sessionCacheMb         = m_sessionCache->value();
     settings.remotePrebufferMs      = m_remotePrebuffer->value();
-    settings.seekFadeEnabled        = m_seekFade->isChecked();
-    settings.seekFadeMs             = m_seekFadeMs->value();
     settings.coverArtSize           = m_coverArtSize->value();
     settings.scrobblePlays          = m_scrobble->isChecked();
 

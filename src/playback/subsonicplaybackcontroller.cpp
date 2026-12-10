@@ -13,7 +13,6 @@
 #include "subsonicstreamcache.h"
 #include "subsonicstreamutils.h"
 
-#include <core/engine/fadingdefs.h>
 #include <core/network/networkaccessmanager.h>
 #include <core/network/networkutils.h>
 #include <core/player/playercontroller.h>
@@ -97,7 +96,6 @@ SubsonicPlaybackController::SubsonicPlaybackController(std::shared_ptr<NetworkAc
                 }
             }
         }
-        updateSubsonicFade(track.isRemote() && isSubsonicStreamUrl(QUrl{track.filepath()}));
         startScrobble(track);
     });
     connect(m_player, &PlayerController::upcomingTrackChanged, this,
@@ -138,8 +136,6 @@ SubsonicPlaybackController::SubsonicPlaybackController(std::shared_ptr<NetworkAc
                         m_bufferMonitor->reset();
                     }
                 }
-                updateSubsonicFade(m_player->currentTrack().isRemote()
-                                   && isSubsonicStreamUrl(QUrl{m_player->currentTrack().filepath()}));
             });
     // fooyin's seek container refreshes the elapsed label only on positionChanged, which the engine
     // publishes after the new position is prefetched. Republish it immediately so a remote seek shows
@@ -155,62 +151,6 @@ SubsonicPlaybackController::~SubsonicPlaybackController()
 {
     setRemotePrepareTargetAllowed(false);
     cancelPrefetch(true);
-
-    // A settings override left behind by an active remote track must not outlive the plugin.
-    if(m_crossfadeRestore) {
-        m_settings->set(QStringLiteral("Engine/Crossfading"), m_crossfadeWasEnabled);
-        m_settings->set(QStringLiteral("Engine/CrossfadingValues"), m_crossfadingValuesRestore);
-    }
-}
-
-void SubsonicPlaybackController::updateSubsonicFade(bool active)
-{
-    // Remote Subsonic seeking is a hard cut unless fooyin's crossfade is on. Turn it on for remote
-    // Subsonic playback (fade out old position, fade in new) and restore the user's settings after.
-    // autoChange stays off so normal/gapless track transitions are untouched.
-    const QString crossfadeKey = QStringLiteral("Engine/Crossfading");
-    const QString valuesKey    = QStringLiteral("Engine/CrossfadingValues");
-
-    if(!m_crossfadeRestoreTimer) {
-        m_crossfadeRestoreTimer = new QTimer{this};
-        m_crossfadeRestoreTimer->setSingleShot(true);
-        connect(m_crossfadeRestoreTimer, &QTimer::timeout, this, [this, crossfadeKey, valuesKey] {
-            if(!m_crossfadeRestore) {
-                return;
-            }
-            m_settings->set(crossfadeKey, m_crossfadeWasEnabled);
-            m_settings->set(valuesKey, m_crossfadingValuesRestore);
-            m_crossfadeRestore = false;
-        });
-    }
-
-    if(active) {
-        m_crossfadeRestoreTimer->stop();
-        if(!m_crossfadeRestore) {
-            m_crossfadeWasEnabled      = m_settings->value(crossfadeKey).toBool();
-            m_crossfadingValuesRestore = m_settings->value(valuesKey);
-            m_crossfadeRestore         = true;
-        }
-
-        auto values = m_settings->value(valuesKey).value<Engine::CrossfadingValues>();
-        const SubsonicSettings settings = loadSubsonicSettings(m_settings);
-        const int fadeMs = std::clamp(settings.seekFadeMs, 0, 5000);
-        values.seek = {.in = fadeMs, .out = fadeMs, .curve = Engine::FadeCurve::Linear, .enabled = settings.seekFadeEnabled};
-        // Manual changes prepare the clicked track while the current one keeps playing. The decoder
-        // only allows candidate priming during the short window opened by trackChangeRequested.
-        // While paused/stopped there is nothing to keep playing, so use the normal load path.
-        const bool playing = m_player && m_player->playState() == Player::PlayState::Playing;
-        values.manualChange.enabled = playing;
-        values.manualChange.in      = 150;
-        values.manualChange.out     = 150;
-        values.autoChange.enabled   = false;
-        m_settings->set(crossfadeKey, true);
-        m_settings->set(valuesKey, QVariant::fromValue(values));
-    }
-    else if(m_crossfadeRestore) {
-        // Let an in-flight manual/seek fade finish before restoring the user's settings.
-        m_crossfadeRestoreTimer->start(1000);
-    }
 }
 
 QString SubsonicPlaybackController::songIdForTrack(const Track& track) const

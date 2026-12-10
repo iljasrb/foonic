@@ -9,13 +9,11 @@
 #include <QObject>
 #include <QSet>
 #include <QString>
-#include <QVariant>
 
 #include <cstdint>
 #include <memory>
 
 class QNetworkReply;
-class QTimer;
 
 namespace Fooyin {
 class NetworkAccessManager;
@@ -30,8 +28,9 @@ class SubsonicBufferMonitor;
 class SubsonicClient;
 
 /*!
- * Playback-side companion for remote Subsonic streams: scrobbling, the seek-fade override, the
- * immediate seekbar refresh and next-track prefetching into the shared session cache.
+ * Playback-side companion for remote Subsonic streams: scrobbling, the immediate seekbar refresh
+ * and next-track prefetching into the shared session cache. Crossfading/fading is left entirely
+ * to fooyin's own settings; this plugin never overrides them.
  */
 class SubsonicPlaybackController : public QObject
 {
@@ -44,7 +43,6 @@ public:
     ~SubsonicPlaybackController() override;
 
 private:
-    void updateSubsonicFade(bool active);
     void startScrobble(const Track& track);
     void maybeScrobble(uint64_t positionMs);
     [[nodiscard]] QString songIdForTrack(const Track& track) const;
@@ -66,13 +64,6 @@ private:
     PlayerController* m_player;
     std::shared_ptr<SubsonicBufferMonitor> m_bufferMonitor;
     std::shared_ptr<SessionCache> m_cache;
-
-    // fooyin's seek/manual crossfade is gated on Engine/Crossfading (off by default); enable it for
-    // remote Subsonic playback and restore the user's values afterwards.
-    QTimer* m_crossfadeRestoreTimer{nullptr};
-    bool m_crossfadeRestore{false};
-    bool m_crossfadeWasEnabled{false};
-    QVariant m_crossfadingValuesRestore;
 
     QString m_scrobbleId;
     uint64_t m_scrobbleAt{0};

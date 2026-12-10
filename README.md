@@ -32,7 +32,6 @@ Settings are under **Settings → Foonic**:
 - **Server**: URL, username/password or API key, SSL handling, music folder and cover-art size.
 - **Stream format / max bitrate**: play the original file (default) or transcode.
 - **Remote prebuffer**: decoded audio buffered before resuming after a remote seek.
-- **Seek fade**: fade out/in around remote seeks.
 - **Session cache**: disk space used for the current fooyin session. The current track and the
   next track are cached; playback and prefetch share the same file. The cache is deleted when
   fooyin exits.

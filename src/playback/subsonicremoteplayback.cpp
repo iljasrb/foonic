@@ -6,6 +6,7 @@
 
 #include "subsonicremoteplayback.h"
 
+#include "subsonicclient.h"
 #include "subsonicsettings.h"
 #include "subsonicstreamcache.h"
 #include "subsonicstreamutils.h"
@@ -24,6 +25,7 @@
 #include <QIODevice>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
+#include <QNetworkProxyFactory>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
@@ -79,6 +81,30 @@ std::chrono::milliseconds fooyinRemoteOpenTimeout(Fooyin::SettingsManager* setti
         ms = FooyinDefaultRemoteOpenTimeout.count();
     }
     return std::chrono::milliseconds{std::max<qint64>(ms, 1000)};
+}
+
+// Process-lifetime thread + manager for bulk stream transfers. Fooyin's shared manager lives
+// on the GUI thread, so delivering readyRead/finished there stalls the UI on disk-cache writes
+// and delays fooyin's own commit processing past its transition watchdog. Intentionally leaked:
+// devices may outlive any reasonable teardown point, and process exit handles the rest.
+struct StreamNetworkResources
+{
+    QThread thread;
+    QNetworkAccessManager* manager{nullptr};
+};
+
+StreamNetworkResources& streamNetworkResources()
+{
+    static auto* resources = [] {
+        auto* instance           = new StreamNetworkResources{};
+        instance->manager        = new QNetworkAccessManager{};
+        instance->manager->setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
+        instance->manager->moveToThread(&instance->thread);
+        instance->thread.setObjectName(QStringLiteral("foonic-stream"));
+        instance->thread.start();
+        return instance;
+    }();
+    return *resources;
 }
 
 // Diagnostics: identifies each device instance and request in the debug log.
@@ -1187,7 +1213,7 @@ private:
 class SubsonicRemoteSourceProvider : public RemoteSourceProvider
 {
 public:
-    SubsonicRemoteSourceProvider(std::shared_ptr<NetworkAccessManager> network,
+    SubsonicRemoteSourceProvider(std::shared_ptr<QNetworkAccessManager> network,
                                  std::shared_ptr<RemoteIoService> fallback, SettingsManager* settings,
                                  std::shared_ptr<SessionCache> cache)
         : m_network{std::move(network)}
@@ -1222,7 +1248,7 @@ public:
     }
 
 private:
-    std::shared_ptr<NetworkAccessManager> m_network;
+    std::shared_ptr<QNetworkAccessManager> m_network;
     std::shared_ptr<RemoteIoService> m_fallback;
     SettingsManager* m_settings;
     std::shared_ptr<SessionCache> m_cache;
@@ -1231,9 +1257,14 @@ private:
 class SubsonicDecoder : public AudioDecoder
 {
 public:
-    SubsonicDecoder(DecoderCreator innerCreator, SettingsManager* settings)
+    SubsonicDecoder(DecoderCreator innerCreator, SettingsManager* settings,
+                    std::shared_ptr<NetworkAccessManager> network,
+                    std::shared_ptr<QNetworkAccessManager> streamNetwork, std::shared_ptr<SessionCache> cache)
         : m_innerCreator{std::move(innerCreator)}
         , m_settings{settings}
+        , m_network{std::move(network)}
+        , m_streamNetwork{std::move(streamNetwork)}
+        , m_cache{std::move(cache)}
     { }
 
     [[nodiscard]] QStringList extensions() const override
@@ -1243,7 +1274,7 @@ public:
 
     [[nodiscard]] QStringList supportedSchemes() const override
     {
-        return {};
+        return {u"foonic"_s};
     }
 
     [[nodiscard]] bool supportsRemoteSources() const override
@@ -1259,10 +1290,15 @@ public:
     std::optional<AudioFormat> init(const AudioSource& source, const Track& track, DecoderOptions options) override
     {
         m_inner.reset();
+        m_schemeDevice.reset();
         m_seekable    = false;
+        m_schemeTrack = false;
         m_sourceTrack = Track{};
 
-        if(!source.device || !isSubsonicStreamUrl(QUrl{source.filepath}) || !m_innerCreator) {
+        const QUrl sourceUrl{source.filepath};
+        const bool schemeTrack = sourceUrl.scheme() == u"foonic"_s && isSubsonicStreamUrl(sourceUrl);
+        m_schemeTrack          = schemeTrack;
+        if(!m_innerCreator || !(schemeTrack || (source.device && isSubsonicStreamUrl(sourceUrl)))) {
             return {};
         }
 
@@ -1275,7 +1311,44 @@ public:
 
         m_inner->setPlaybackHints(playbackHints());
 
-        auto* streamDevice = dynamic_cast<SubsonicStreamDevice*>(source.device);
+        AudioSource innerSource = source;
+        Track innerTrack        = track;
+        QUrl httpUrl            = sourceUrl;
+        SubsonicStreamDevice* streamDevice = dynamic_cast<SubsonicStreamDevice*>(source.device);
+
+        if(schemeTrack) {
+            // Scheme tracks arrive without a device (fooyin only supplies devices for remote
+            // sources). Build the real http stream URL from current settings, create the cache
+            // device ourselves, and present the inner decoder with the http track so fooyin's
+            // remote metadata handling (exact duration adoption) still applies; changedTrack()
+            // restores the scheme filepath afterwards.
+            if(!m_cache || !m_streamNetwork || !m_network || !m_settings) {
+                return {};
+            }
+            const QString songId    = QUrlQuery{sourceUrl}.queryItemValue(u"id"_s);
+            const auto settings     = loadSubsonicSettings(m_settings);
+            SubsonicClient client{m_network, settings};
+            httpUrl                 = client.streamUrl(songId);
+            auto entry              = m_cache->entry(songId);
+            if(!entry) {
+                return {};
+            }
+            m_schemeDevice = std::make_unique<SubsonicStreamDevice>(m_streamNetwork, httpUrl,
+                                                                    settings.ignoreSslErrors, std::move(entry),
+                                                                    fooyinRemoteOpenTimeout(m_settings));
+            if(!m_schemeDevice->open(QIODevice::ReadOnly)) {
+                qCWarning(SUBSONIC) << "decoder init: could not open scheme stream"
+                                    << m_schemeDevice->errorString();
+                m_schemeDevice.reset();
+                return {};
+            }
+            streamDevice                    = m_schemeDevice.get();
+            innerSource.device              = m_schemeDevice.get();
+            innerSource.remoteStreamDevice  = m_schemeDevice.get();
+            innerSource.filepath            = httpUrl.toString();
+            innerTrack.setFilePath(httpUrl.toString());
+        }
+
         if(streamDevice) {
             streamDevice->setReadCancellationToken(abortToken());
         }
@@ -1286,14 +1359,13 @@ public:
         // and let FFmpeg derive the exact duration from the container; the engine adopts it via
         // changedTrack(). Transcoded streams keep the API duration because their container
         // size/duration is only an estimate.
-        Track innerTrack = track;
         const bool transcoded
-            = QUrlQuery{source.filepath}.queryItemValue(u"estimateContentLength"_s) == u"true"_s;
+            = QUrlQuery{httpUrl}.queryItemValue(u"estimateContentLength"_s) == u"true"_s;
         if(!transcoded) {
             innerTrack.setDuration(0);
         }
 
-        const auto format = m_inner->init(source, innerTrack, options);
+        const auto format = m_inner->init(innerSource, innerTrack, options);
         if(!format) {
             qCWarning(SUBSONIC) << "decoder init failed on stream" << (streamDevice ? streamDevice->id() : -1);
             m_inner.reset();
@@ -1374,7 +1446,12 @@ public:
         if(!m_sourceTrack.filepath().isEmpty()) {
             changed.setFilePath(m_sourceTrack.filepath());
         }
-        if(changed.duration() == 0) {
+        if(m_schemeTrack || changed.duration() == 0) {
+            // Scheme tracks keep the API duration: fooyin compares the current track against
+            // the playlist candidate segment by segment (including duration), and an exact
+            // duration adopted here would make the same track look like a different segment,
+            // blocking the re-prepare its gapless commit relies on. The pipeline splice is
+            // sample-driven, so the audible transition stays seamless either way.
             changed.setDuration(m_sourceTrack.duration());
         }
         return changed;
@@ -1409,9 +1486,15 @@ protected:
 private:
     DecoderCreator m_innerCreator;
     SettingsManager* m_settings;
+    std::shared_ptr<NetworkAccessManager> m_network;
+    std::shared_ptr<QNetworkAccessManager> m_streamNetwork;
+    std::shared_ptr<SessionCache> m_cache;
+    // Declared before m_inner so the inner decoder is destroyed while its device is alive.
+    std::unique_ptr<SubsonicStreamDevice> m_schemeDevice;
     std::unique_ptr<AudioDecoder> m_inner;
     Track m_sourceTrack;
     bool m_seekable{false};
+    bool m_schemeTrack{false};
 };
 } // namespace
 
@@ -1423,9 +1506,23 @@ void registerSubsonicRemotePlayback(const std::shared_ptr<AudioLoader>& loader,
         return;
     }
 
+    // Stream transfers use the dedicated manager/thread above; the fallback provider for other
+    // remote sources keeps fooyin's shared manager. Copy fooyin's effective proxy (its factory
+    // reflects the user's Networking proxy settings) so streaming follows the same routing.
+    auto& streamResources = streamNetworkResources();
+    if(network->proxyFactory()) {
+        const auto proxies = network->proxyFactory()->queryProxy(QNetworkProxyQuery{});
+        if(!proxies.isEmpty()) {
+            streamResources.manager->setProxy(proxies.first());
+        }
+    }
+    const std::shared_ptr<QNetworkAccessManager> streamNetwork{streamResources.manager,
+                                                               [](QNetworkAccessManager*) {}};
+
     auto fallback = std::make_shared<RemoteIoService>(network, settings);
-    loader->setRemoteSourceProvider(
-        std::make_shared<SubsonicRemoteSourceProvider>(network, std::move(fallback), settings, std::move(cache)));
+    const auto decoderCache = cache;
+    loader->setRemoteSourceProvider(std::make_shared<SubsonicRemoteSourceProvider>(
+        streamNetwork, std::move(fallback), settings, std::move(cache)));
 
     DecoderCreator ffmpeg;
     for(const auto& entry : loader->decoders()) {
@@ -1441,8 +1538,8 @@ void registerSubsonicRemotePlayback(const std::shared_ptr<AudioLoader>& loader,
 
     // Priority 0 is only the initial placement. Fooyin restores the user's saved decoder order
     // (Engine/DecoderState) after plugins initialise; do not fight it on every startup.
-    loader->addDecoder(u"Foonic Remote"_s, [ffmpeg, settings] {
-        return std::make_unique<SubsonicDecoder>(ffmpeg, settings);
+    loader->addDecoder(u"Foonic Remote"_s, [ffmpeg, settings, network, streamNetwork, decoderCache] {
+        return std::make_unique<SubsonicDecoder>(ffmpeg, settings, network, streamNetwork, decoderCache);
     }, 0);
 }
 } // namespace Fooyin::Subsonic

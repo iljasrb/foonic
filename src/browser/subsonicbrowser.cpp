@@ -9,6 +9,7 @@
 #include "subsonicclient.h"
 #include "subsoniclibrarydownloader.h"
 #include "subsonicsettings.h"
+#include "subsonicstreamutils.h"
 #include "subsonictrack.h"
 
 #include <gui/playlist/playlistinteractor.h>
@@ -1013,7 +1014,7 @@ TrackList SubsonicBrowser::tracksForDrag(const QList<QTreeWidgetItem*>& items)
     for(const QJsonObject& song : songs) {
         const QString songId = song.value(u"id"_s).toString();
         const QString local  = m_libraryDownloads ? m_libraryDownloads->existingLocalPath(song) : QString{};
-        tracks.push_back(trackForSong(song, local.isEmpty() ? m_client->streamUrl(songId).toString() : local));
+        tracks.push_back(trackForSong(song, local.isEmpty() ? streamTrackPath(songId) : local));
     }
     qCInfo(SUBSONIC) << "Dragging" << tracks.size() << "track(s)";
     return tracks;
@@ -1265,7 +1266,7 @@ void SubsonicBrowser::finishGather(const std::shared_ptr<GatherState>& state)
     for(const QJsonObject& song : state->songs) {
         const QString songId = song.value(u"id"_s).toString();
         const QString local  = m_libraryDownloads ? m_libraryDownloads->existingLocalPath(song) : QString{};
-        tracks.push_back(trackForSong(song, local.isEmpty() ? m_client->streamUrl(songId).toString() : local));
+        tracks.push_back(trackForSong(song, local.isEmpty() ? streamTrackPath(songId) : local));
     }
     applyAction(tracks, state->action, true);
 }

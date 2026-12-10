@@ -31,6 +31,9 @@ Settings are under **Settings → Foonic**:
 
 - **Server**: URL, username/password or API key, SSL handling, music folder and cover-art size.
 - **Stream format / max bitrate**: play the original file (default) or transcode.
+- **Prime next track for gapless transitions** (on by default): let fooyin prepare the next
+  Subsonic track ahead for gapless playback. Turn off if the next track occasionally repeats its
+  first moment.
 - **Session cache**: disk space used for the current fooyin session. The current track and the
   next track are cached; playback and prefetch share the same file. The cache is deleted when
   fooyin exits.

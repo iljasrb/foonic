@@ -191,7 +191,7 @@ inline QString streamCacheKey(const QString& songId)
 
 /*!
  * One track's bytes on disk plus the ranges that are known to be present. The entry is shared by
- * the live stream device and the next-track prefetcher, so both fill the same file.
+ * all stream devices for that track, so they fill (and reuse) the same file.
  */
 class CacheEntry
 {
@@ -432,7 +432,7 @@ private:
  *
  * Files live in a unique directory and are removed when the plugin shuts down. The store can
  * evict completed/unused entries when the configured size limit is exceeded; entries held by a
- * stream device or the prefetcher are never evicted, and pinned current/next tracks are kept.
+ * stream device are never evicted, and pinned current/next tracks are kept.
  */
 class SessionCache
 {
@@ -533,20 +533,6 @@ public:
         const std::scoped_lock lock{m_mutex};
         const auto it = m_entries.find(songId);
         if(it == m_entries.end() || it.value().use_count() > 1 || m_pinned.contains(songId)) {
-            return false;
-        }
-        it.value()->removeFile();
-        m_entries.erase(it);
-        return true;
-    }
-
-    //! Drops an incomplete, unused entry (e.g. a cancelled prefetch). Returns true when removed.
-    bool discardIncomplete(const QString& songId)
-    {
-        const std::scoped_lock lock{m_mutex};
-        const auto it = m_entries.find(songId);
-        if(it == m_entries.end() || it.value().use_count() > 1 || m_pinned.contains(songId)
-           || it.value()->complete()) {
             return false;
         }
         it.value()->removeFile();

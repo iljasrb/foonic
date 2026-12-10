@@ -7,7 +7,6 @@
 #include "subsonicplugin.h"
 
 #include "subsonicbrowserwidget.h"
-#include "subsonicbuffermonitor.h"
 #include "subsonicdialog.h"
 #include "subsoniclibrarydownloader.h"
 #include "subsonicplaybackcontroller.h"
@@ -53,10 +52,9 @@ void SubsonicPlugin::initialise(const CorePluginContext& context)
 
     // Subsonic streams are plain http(s), which fooyin hard-codes as non-seekable. Install a seekable
     // HTTP-Range device and a decoder that keeps using fooyin's FFmpeg backend through it.
-    m_bufferMonitor = registerSubsonicRemotePlayback(context.audioLoader, m_network, m_settings, m_cache);
+    registerSubsonicRemotePlayback(context.audioLoader, m_network, m_settings, m_cache);
 
-    new SubsonicPlaybackController{m_network, m_settings, context.playerController, m_bufferMonitor, m_cache,
-                                   this};
+    new SubsonicPlaybackController{m_network, m_settings, context.playerController, m_cache, this};
 
     m_libraryDownloads = new SubsonicLibraryDownloader{m_network, m_settings, context.audioLoader,
                                                        context.library, this};

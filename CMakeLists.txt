@@ -16,8 +16,6 @@ create_fooyin_plugin(
             src/client/subsonicclient.h
             src/playback/subsonicplaybackcontroller.cpp
             src/playback/subsonicplaybackcontroller.h
-            src/playback/subsonicbuffermonitor.cpp
-            src/playback/subsonicbuffermonitor.h
             src/playback/subsonicremoteplayback.cpp
             src/playback/subsonicremoteplayback.h
             src/playback/subsonicstreamcache.h

@@ -29,7 +29,6 @@ class WidgetProvider;
 
 namespace Subsonic {
 class SessionCache;
-class SubsonicBufferMonitor;
 class SubsonicDialog;
 class SubsonicLibraryDownloader;
 
@@ -56,7 +55,6 @@ private:
     WidgetProvider* m_widgetProvider{nullptr};
     SubsonicLibraryDownloader* m_libraryDownloads{nullptr};
     std::shared_ptr<SessionCache> m_cache;
-    std::shared_ptr<SubsonicBufferMonitor> m_bufferMonitor;
     QPointer<SubsonicDialog> m_dialog;
 };
 } // namespace Subsonic

@@ -226,28 +226,6 @@ void testEviction(const QString& baseDir)
     }
 }
 
-void testDiscard(const QString& baseDir)
-{
-    Fooyin::Subsonic::SessionCache cache{baseDir, 4LL * 1024 * 1024};
-    auto entry = cache.entry(QStringLiteral("partial"));
-    const QByteArray data = bytes(100, 'p');
-    entry->writeAt(0, data.constData(), data.size());
-    entry->setTotal(200);
-    check(!entry->complete(), "partial entry is incomplete");
-
-    entry.reset();
-    check(cache.discardIncomplete(QStringLiteral("partial")), "incomplete entry is discarded");
-    check(cache.find(QStringLiteral("partial")) == nullptr, "discarded entry is gone");
-
-    auto complete = cache.entry(QStringLiteral("complete"));
-    const QByteArray full = bytes(100, 'c');
-    complete->writeAt(0, full.constData(), full.size());
-    complete->setTotal(full.size());
-    check(complete->complete(), "complete entry");
-    complete.reset();
-    check(!cache.discardIncomplete(QStringLiteral("complete")), "complete entry is not discarded as incomplete");
-}
-
 void testSessionDirectory(const QString& baseDir)
 {
     QString directory;
@@ -281,7 +259,6 @@ int main(int argc, char** argv)
     testEntryIO(root.path());
     testEstimatedTotal(root.path());
     testEviction(root.path());
-    testDiscard(root.path());
     testSessionDirectory(root.path());
 
     if(failures == 0) {

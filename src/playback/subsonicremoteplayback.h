@@ -15,7 +15,6 @@ class SettingsManager;
 
 namespace Subsonic {
 class SessionCache;
-class SubsonicBufferMonitor;
 
 /*!
  * Makes Subsonic HTTP streams seekable/pausable.
@@ -25,11 +24,11 @@ class SubsonicBufferMonitor;
  * shouldExposePathToDecoder) and registers a decoder that wraps fooyin's own FFmpeg decoder,
  * handing it that device with the real track so fooyin's remote-stream handling applies.
  *
- * Devices and the next-track prefetcher share @p cache, so a track is downloaded once and a
- * prefetched next track starts without buffering. Returns the monitor that devices publish to.
+ * All devices for a track share one entry in @p cache, so a track primed by fooyin for a
+ * gapless transition and the same track loaded for playback reuse the same download.
  */
-std::shared_ptr<SubsonicBufferMonitor> registerSubsonicRemotePlayback(
-    const std::shared_ptr<AudioLoader>& loader, std::shared_ptr<NetworkAccessManager> network,
-    SettingsManager* settings, std::shared_ptr<SessionCache> cache);
+void registerSubsonicRemotePlayback(const std::shared_ptr<AudioLoader>& loader,
+                                    std::shared_ptr<NetworkAccessManager> network, SettingsManager* settings,
+                                    std::shared_ptr<SessionCache> cache);
 } // namespace Subsonic
 } // namespace Fooyin

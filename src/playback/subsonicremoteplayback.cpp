@@ -6,7 +6,6 @@
 
 #include "subsonicremoteplayback.h"
 
-#include "subsonicbuffermonitor.h"
 #include "subsonicsettings.h"
 #include "subsonicstreamcache.h"
 #include "subsonicstreamutils.h"
@@ -148,8 +147,6 @@ struct StreamState
     std::mutex mutex;
     std::condition_variable_any ready;
 
-    // Seekbar publish throttle. Guarded by `mutex`; the decoder and network threads both publish.
-    qint64 lastPublishMs{-1000};
     // Last seek time (steady clock). Background hole filling stays quiet briefly around seeks so
     // FFmpeg's backward probes can hit the pre-roll instead of cancelling a fill per probe.
     qint64 lastSeekMs{-1000};
@@ -381,14 +378,13 @@ class SubsonicStreamDevice : public QIODevice, public RemoteStreamDevice
 {
 public:
     SubsonicStreamDevice(std::shared_ptr<QNetworkAccessManager> network, QUrl url, bool ignoreSslErrors,
-                         std::shared_ptr<SubsonicBufferMonitor> monitor, std::shared_ptr<CacheEntry> entry,
-                         std::chrono::milliseconds openTimeout, QObject* parent = nullptr)
+                         std::shared_ptr<CacheEntry> entry, std::chrono::milliseconds openTimeout,
+                         QObject* parent = nullptr)
         : QIODevice{parent}
         , m_network{std::move(network)}
         , m_url{std::move(url)}
         , m_estimateTotal{QUrlQuery{m_url}.queryItemValue(u"estimateContentLength"_s) == u"true"_s}
         , m_ignoreSslErrors{ignoreSslErrors}
-        , m_monitor{std::move(monitor)}
         , m_state{std::make_shared<StreamState>()}
         , m_openTimeout{openTimeout}
     {
@@ -556,7 +552,7 @@ public:
         qCDebug(SUBSONIC) << "stream" << m_id << "open cache" << m_state->entry->path() << "total"
                           << m_state->entry->total() << "complete" << complete;
         if(!complete) {
-            // A prefetch may already have left plenty of audio on disk. Do not start another
+            // Fooyin priming may already have left plenty of audio on disk. Do not start another
             // transfer until the reader gets close to the cached end.
             const qint64 cachedAhead = m_state->entry->contiguousBytes(0);
             if(cachedAhead < ReadAheadTargetBytes) {
@@ -577,8 +573,8 @@ public:
             return true;
         }
 
-        // Wait briefly for headers so size()/canSeek() are valid during decoder init. A promoted
-        // prefetch already knows the size, so opening it does not wait for the network.
+        // Wait briefly for headers so size()/canSeek() are valid during decoder init. An entry
+        // that already knows its size does not wait for the network.
         QString error;
         qint64 total{-1};
         int status{0};
@@ -620,7 +616,6 @@ public:
             close();
             return false;
         }
-        publishBuffer(true);
         return true;
     }
 
@@ -915,45 +910,6 @@ private:
         return end;
     }
 
-    //! Publishes all cached ranges to the seekbar overlay. Bytes approximate VBR positions.
-    void publishBuffer(bool force = false)
-    {
-        if(!m_monitor) {
-            return;
-        }
-
-        QVector<BufferRange> ranges;
-        {
-            const std::scoped_lock lock{m_state->mutex};
-            const qint64 total = m_state->total;
-            if(total <= 0) {
-                return;
-            }
-
-            const qint64 now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::steady_clock::now().time_since_epoch())
-                                   .count();
-            if(!force && now - m_state->lastPublishMs < 100) {
-                return;
-            }
-            m_state->lastPublishMs = now;
-
-            const std::vector<ByteRange> cachedRanges
-                = m_state->entry ? m_state->entry->rangeList() : std::vector<ByteRange>{};
-            for(const ByteRange& range : cachedRanges) {
-                const double start = std::clamp(static_cast<double>(range.start) / static_cast<double>(total), 0.0, 1.0);
-                const double end   = std::clamp(static_cast<double>(range.end) / static_cast<double>(total), 0.0, 1.0);
-                if(end > start) {
-                    ranges.append(BufferRange{start, end});
-                }
-            }
-        }
-
-        const auto monitor = m_monitor;
-        QMetaObject::invokeMethod(
-            monitor.get(), [monitor, ranges] { monitor->setRanges(ranges); }, Qt::QueuedConnection);
-    }
-
     //! One line per second while streaming: shows whether decoding continues (e.g. while paused).
     void logReadRate(qint64 count)
     {
@@ -1094,9 +1050,6 @@ private:
                     }
                 }
                 state->ready.notify_all();
-                if(device) {
-                    device->publishBuffer();
-                }
             });
 
             QObject::connect(reply, &QNetworkReply::metaDataChanged, reply, [state, reply] {
@@ -1179,9 +1132,6 @@ private:
                     }
                 }
                 state->ready.notify_all();
-                if(device) {
-                    device->publishBuffer(true);
-                }
                 reply->deleteLater();
 
                 if(retryFrom >= 0 && device) {
@@ -1218,7 +1168,6 @@ private:
     QUrl m_url;
     bool m_estimateTotal{false};
     bool m_ignoreSslErrors;
-    std::shared_ptr<SubsonicBufferMonitor> m_monitor;
     std::shared_ptr<StreamState> m_state;
     std::chrono::milliseconds m_openTimeout;
     int m_id{nextDeviceId()};
@@ -1234,12 +1183,10 @@ class SubsonicRemoteSourceProvider : public RemoteSourceProvider
 public:
     SubsonicRemoteSourceProvider(std::shared_ptr<NetworkAccessManager> network,
                                  std::shared_ptr<RemoteIoService> fallback, SettingsManager* settings,
-                                 std::shared_ptr<SubsonicBufferMonitor> monitor,
                                  std::shared_ptr<SessionCache> cache)
         : m_network{std::move(network)}
         , m_fallback{std::move(fallback)}
         , m_settings{settings}
-        , m_monitor{std::move(monitor)}
         , m_cache{std::move(cache)}
     { }
 
@@ -1260,7 +1207,7 @@ public:
         const auto openTimeout = fooyinRemoteOpenTimeout(m_settings);
 
         RemoteStreamSource source;
-        auto device = std::make_unique<SubsonicStreamDevice>(m_network, url, ignoreSsl, m_monitor,
+        auto device = std::make_unique<SubsonicStreamDevice>(m_network, url, ignoreSsl,
                                                              std::move(cacheEntry), openTimeout);
         source.remoteDevice = device.get();
         source.device       = std::move(device);
@@ -1272,15 +1219,15 @@ private:
     std::shared_ptr<NetworkAccessManager> m_network;
     std::shared_ptr<RemoteIoService> m_fallback;
     SettingsManager* m_settings;
-    std::shared_ptr<SubsonicBufferMonitor> m_monitor;
     std::shared_ptr<SessionCache> m_cache;
 };
 
 class SubsonicDecoder : public AudioDecoder
 {
 public:
-    explicit SubsonicDecoder(DecoderCreator innerCreator)
+    SubsonicDecoder(DecoderCreator innerCreator, SettingsManager* settings)
         : m_innerCreator{std::move(innerCreator)}
+        , m_settings{settings}
     { }
 
     [[nodiscard]] QStringList extensions() const override
@@ -1391,18 +1338,12 @@ public:
 
     [[nodiscard]] bool allowsConcurrentDecoding() const override
     {
-        // Forwarded unchanged, including for not-yet-started candidates: fooyin primes the next
-        // track through this decoder near the end of the current one, and reporting false here
-        // would prevent prepared gapless transitions (and make fooyin retry preparation every tick).
-        return m_inner && m_inner->allowsConcurrentDecoding();
-    }
-
-    [[nodiscard]] int playbackPrebufferMs() const override
-    {
-        // Forwarded unchanged. Fooyin's own Engine/RemotePrebufferMs governs remote resume
-        // buffering; imposing a floor here would also force fooyin's simple-seek path on every
-        // seek, bypassing the user's fooyin seek crossfade settings.
-        return m_inner ? m_inner->playbackPrebufferMs() : 0;
+        // Fooyin primes the next track through this decoder near the end of the current one.
+        // The plugin setting (on by default) gates that priming: with it off, fooyin plays the
+        // next track with a plain load instead of a prepared gapless stream.
+        const auto priming = m_settings ? m_settings->value(QStringLiteral("Subsonic/GaplessPriming")) : QVariant{};
+        const bool primingEnabled = !priming.isValid() || priming.toBool();
+        return primingEnabled && m_inner && m_inner->allowsConcurrentDecoding();
     }
 
     [[nodiscard]] QStringList takeWarnings() override
@@ -1443,11 +1384,6 @@ public:
         return m_inner ? m_inner->bitrate() : 0;
     }
 
-    [[nodiscard]] RepeatHandling repeatHandling() const override
-    {
-        return m_inner ? m_inner->repeatHandling() : RepeatHandling::EngineTransition;
-    }
-
 protected:
     void interruptRead() override
     {
@@ -1466,24 +1402,24 @@ protected:
 
 private:
     DecoderCreator m_innerCreator;
+    SettingsManager* m_settings;
     std::unique_ptr<AudioDecoder> m_inner;
     Track m_sourceTrack;
     bool m_seekable{false};
 };
 } // namespace
 
-std::shared_ptr<SubsonicBufferMonitor> registerSubsonicRemotePlayback(
-    const std::shared_ptr<AudioLoader>& loader, std::shared_ptr<NetworkAccessManager> network,
-    SettingsManager* settings, std::shared_ptr<SessionCache> cache)
+void registerSubsonicRemotePlayback(const std::shared_ptr<AudioLoader>& loader,
+                                    std::shared_ptr<NetworkAccessManager> network, SettingsManager* settings,
+                                    std::shared_ptr<SessionCache> cache)
 {
-    auto monitor = std::make_shared<SubsonicBufferMonitor>();
     if(!loader || !network) {
-        return monitor;
+        return;
     }
 
     auto fallback = std::make_shared<RemoteIoService>(network, settings);
-    loader->setRemoteSourceProvider(std::make_shared<SubsonicRemoteSourceProvider>(
-        network, std::move(fallback), settings, monitor, std::move(cache)));
+    loader->setRemoteSourceProvider(
+        std::make_shared<SubsonicRemoteSourceProvider>(network, std::move(fallback), settings, std::move(cache)));
 
     DecoderCreator ffmpeg;
     for(const auto& entry : loader->decoders()) {
@@ -1494,13 +1430,13 @@ std::shared_ptr<SubsonicBufferMonitor> registerSubsonicRemotePlayback(
     }
     if(!ffmpeg) {
         qCWarning(SUBSONIC) << "FFmpeg decoder not found; Subsonic remote seeking is unavailable";
-        return monitor;
+        return;
     }
 
     // Priority 0 is only the initial placement. Fooyin restores the user's saved decoder order
     // (Engine/DecoderState) after plugins initialise; do not fight it on every startup.
-    loader->addDecoder(u"Foonic Remote"_s, [ffmpeg] { return std::make_unique<SubsonicDecoder>(ffmpeg); }, 0);
-
-    return monitor;
+    loader->addDecoder(u"Foonic Remote"_s, [ffmpeg, settings] {
+        return std::make_unique<SubsonicDecoder>(ffmpeg, settings);
+    }, 0);
 }
 } // namespace Fooyin::Subsonic

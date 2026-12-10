@@ -8,7 +8,6 @@
 
 #include "subsonicbuffermonitor.h"
 #include "subsonicclient.h"
-#include "subsonicremoteplayback.h"
 #include "subsonicsettings.h"
 #include "subsonicstreamcache.h"
 #include "subsonicstreamutils.h"
@@ -51,30 +50,7 @@ SubsonicPlaybackController::SubsonicPlaybackController(std::shared_ptr<NetworkAc
         return;
     }
 
-    connect(m_player, &PlayerController::trackChangeRequested, this,
-            [this](const Player::TrackChangeRequest& request) {
-                const bool manual = request.context.userInitiated
-                    || request.context.reason == Player::AdvanceReason::ManualSelection
-                    || request.context.reason == Player::AdvanceReason::ManualNext
-                    || request.context.reason == Player::AdvanceReason::ManualPrevious;
-                if(!manual) {
-                    return;
-                }
-
-                // Let fooyin prepare the clicked track while the current one keeps playing. The
-                // window expires so a failed/rejected change cannot affect a later automatic end.
-                setRemotePrepareTargetAllowed(true);
-                const int generation = ++m_prepareWindowGeneration;
-                QTimer::singleShot(10000, this, [this, generation] {
-                    if(generation == m_prepareWindowGeneration) {
-                        setRemotePrepareTargetAllowed(false);
-                    }
-                });
-            });
     connect(m_player, &PlayerController::currentTrackChanged, this, [this](const Track& track) {
-        ++m_prepareWindowGeneration;
-        setRemotePrepareTargetAllowed(false);
-
         const QString newId = songIdForTrack(track);
         // If the prefetched track is now playing, keep its partial cache: the stream device picks
         // it up and continues from the first hole instead of starting the download again.
@@ -129,8 +105,6 @@ SubsonicPlaybackController::SubsonicPlaybackController(std::shared_ptr<NetworkAc
     connect(m_player, &PlayerController::playStateChanged, this,
             [this](Player::PlayState state, Player::PlayState) {
                 if(state == Player::PlayState::Stopped) {
-                    ++m_prepareWindowGeneration;
-                    setRemotePrepareTargetAllowed(false);
                     cancelPrefetch(true);
                     if(m_bufferMonitor) {
                         m_bufferMonitor->reset();
@@ -149,7 +123,6 @@ SubsonicPlaybackController::SubsonicPlaybackController(std::shared_ptr<NetworkAc
 
 SubsonicPlaybackController::~SubsonicPlaybackController()
 {
-    setRemotePrepareTargetAllowed(false);
     cancelPrefetch(true);
 }
 

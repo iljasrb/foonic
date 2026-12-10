@@ -64,7 +64,6 @@ constexpr qint64 CoverWaitGap = 2LL * 1024 * 1024;
 constexpr qint64 ReadAheadTargetBytes = 8LL * 1024 * 1024;
 // FFmpeg can issue follow-up seeks more than a second after the first one.
 constexpr qint64 SeekSettleMs = 2000;
-std::atomic_bool remotePrepareTargetAllowed{false};
 qint64 monotonicMs()
 {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1307,7 +1306,6 @@ public:
     std::optional<AudioFormat> init(const AudioSource& source, const Track& track, DecoderOptions options) override
     {
         m_inner.reset();
-        m_started     = false;
         m_seekable    = false;
         m_sourceTrack = Track{};
 
@@ -1362,14 +1360,12 @@ public:
     {
         if(m_inner) {
             m_inner->start();
-            m_started = true;
         }
     }
 
     void stop() override
     {
         qCDebug(SUBSONIC) << "decoder stop";
-        m_started = false;
         if(m_inner) {
             m_inner->stop();
         }
@@ -1395,17 +1391,10 @@ public:
 
     [[nodiscard]] bool allowsConcurrentDecoding() const override
     {
-        if(!m_inner) {
-            return false;
-        }
-        if(m_started) {
-            return m_inner->allowsConcurrentDecoding();
-        }
-        // A candidate may only prime a target stream for a user-initiated track change. Automatic
-        // drain-fill preparation must not arm a prepared remote stream: fooyin would commit it and
-        // then load the same track again.
-        return remotePrepareTargetAllowed.load(std::memory_order_relaxed)
-            && m_inner->allowsConcurrentDecoding();
+        // Forwarded unchanged, including for not-yet-started candidates: fooyin primes the next
+        // track through this decoder near the end of the current one, and reporting false here
+        // would prevent prepared gapless transitions (and make fooyin retry preparation every tick).
+        return m_inner && m_inner->allowsConcurrentDecoding();
     }
 
     [[nodiscard]] int playbackPrebufferMs() const override
@@ -1480,14 +1469,8 @@ private:
     std::unique_ptr<AudioDecoder> m_inner;
     Track m_sourceTrack;
     bool m_seekable{false};
-    bool m_started{false};
 };
 } // namespace
-
-void setRemotePrepareTargetAllowed(bool allowed)
-{
-    remotePrepareTargetAllowed.store(allowed, std::memory_order_relaxed);
-}
 
 std::shared_ptr<SubsonicBufferMonitor> registerSubsonicRemotePlayback(
     const std::shared_ptr<AudioLoader>& loader, std::shared_ptr<NetworkAccessManager> network,

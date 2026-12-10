@@ -31,9 +31,9 @@ Settings are under **Settings → Foonic**:
 
 - **Server**: URL, username/password or API key, SSL handling, music folder and cover-art size.
 - **Stream format / max bitrate**: play the original file (default) or transcode.
-- **Session cache**: disk space used for the current fooyin session. The current track and the
-  next track are cached; playback and prefetch share the same file. The cache is deleted when
-  fooyin exits.
+- **Session cache**: disk space used for the current fooyin session. Each track's download is
+  cached in one shared file, reused by priming and playback. The cache is deleted when fooyin
+  exits.
 - **Library folder**: destination for **Download to Library**.
 
 ## Notes

@@ -21,8 +21,10 @@ class SessionCache;
  *
  * Fooyin's default remote device is sequential. This installs a seekable HTTP-Range device
  * through a custom RemoteSourceProvider (hiding the URL from decoders via
- * shouldExposePathToDecoder) and registers a decoder that wraps fooyin's own FFmpeg decoder,
- * handing it that device with the real track so fooyin's remote-stream handling applies.
+ * shouldExposePathToDecoder) and registers a decoder and reader that wrap fooyin's own FFmpeg
+ * backend, handing it that device with the real track so fooyin's remote-stream handling
+ * applies. Scheme tracks (see streamTrackPath) get the same device created by the
+ * decoder/reader themselves, since fooyin supplies no device for scheme sources.
  *
  * All devices for a track share one entry in @p cache, so a track primed by fooyin for a
  * gapless transition and the same track loaded for playback reuse the same download.

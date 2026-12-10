@@ -22,6 +22,7 @@
 
 #include <QByteArray>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QIODevice>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
@@ -1254,6 +1255,38 @@ private:
     std::shared_ptr<SessionCache> m_cache;
 };
 
+// Builds (and opens) the cache device for a foonic:// track from its song id, converting to
+// the real http stream URL with current settings. Used by the decoder and reader scheme paths.
+std::unique_ptr<SubsonicStreamDevice> makeSchemeDevice(SettingsManager* settings,
+                                                       const std::shared_ptr<NetworkAccessManager>& network,
+                                                       const std::shared_ptr<QNetworkAccessManager>& streamNetwork,
+                                                       const std::shared_ptr<SessionCache>& cache,
+                                                       const QString& songId, QUrl& httpUrl)
+{
+    if(!settings || !network || !streamNetwork || !cache) {
+        return nullptr;
+    }
+
+    const auto subsonicSettings = loadSubsonicSettings(settings);
+    // Temporary client used purely for stream URL construction (no network IO).
+    SubsonicClient client{network, subsonicSettings};
+    httpUrl = client.streamUrl(songId);
+
+    auto entry = cache->entry(songId);
+    if(!entry) {
+        return nullptr;
+    }
+
+    auto device = std::make_unique<SubsonicStreamDevice>(streamNetwork, httpUrl,
+                                                         subsonicSettings.ignoreSslErrors, std::move(entry),
+                                                         fooyinRemoteOpenTimeout(settings));
+    if(!device->open(QIODevice::ReadOnly)) {
+        qCWarning(SUBSONIC) << "could not open scheme stream:" << device->errorString();
+        return nullptr;
+    }
+    return device;
+}
+
 class SubsonicDecoder : public AudioDecoder
 {
 public:
@@ -1325,21 +1358,9 @@ public:
             if(!m_cache || !m_streamNetwork || !m_network || !m_settings) {
                 return {};
             }
-            const QString songId    = QUrlQuery{sourceUrl}.queryItemValue(u"id"_s);
-            const auto settings     = loadSubsonicSettings(m_settings);
-            SubsonicClient client{m_network, settings};
-            httpUrl                 = client.streamUrl(songId);
-            auto entry              = m_cache->entry(songId);
-            if(!entry) {
-                return {};
-            }
-            m_schemeDevice = std::make_unique<SubsonicStreamDevice>(m_streamNetwork, httpUrl,
-                                                                    settings.ignoreSslErrors, std::move(entry),
-                                                                    fooyinRemoteOpenTimeout(m_settings));
-            if(!m_schemeDevice->open(QIODevice::ReadOnly)) {
-                qCWarning(SUBSONIC) << "decoder init: could not open scheme stream"
-                                    << m_schemeDevice->errorString();
-                m_schemeDevice.reset();
+            const QString songId = QUrlQuery{sourceUrl}.queryItemValue(u"id"_s);
+            m_schemeDevice       = makeSchemeDevice(m_settings, m_network, m_streamNetwork, m_cache, songId, httpUrl);
+            if(!m_schemeDevice) {
                 return {};
             }
             streamDevice                    = m_schemeDevice.get();
@@ -1486,6 +1507,160 @@ private:
     bool m_seekable{false};
     bool m_schemeTrack{false};
 };
+
+// Reader counterpart of SubsonicDecoder: fooyin supplies no device for scheme tracks, so this
+// creates the cache device itself and delegates metadata/cover reading to fooyin's FFmpeg
+// reader. HTTP (legacy) tracks delegate unchanged with the provider-supplied device.
+class SubsonicReader : public AudioReader
+{
+public:
+    SubsonicReader(ReaderCreator innerCreator, SettingsManager* settings,
+                   std::shared_ptr<NetworkAccessManager> network,
+                   std::shared_ptr<QNetworkAccessManager> streamNetwork, std::shared_ptr<SessionCache> cache)
+        : m_innerCreator{std::move(innerCreator)}
+        , m_settings{settings}
+        , m_network{std::move(network)}
+        , m_streamNetwork{std::move(streamNetwork)}
+        , m_cache{std::move(cache)}
+    { }
+
+    [[nodiscard]] QStringList extensions() const override
+    {
+        return {};
+    }
+
+    [[nodiscard]] QStringList supportedSchemes() const override
+    {
+        return {u"foonic"_s};
+    }
+
+    [[nodiscard]] bool supportsRemoteSources() const override
+    {
+        return true;
+    }
+
+    [[nodiscard]] bool canReadCover() const override
+    {
+        return true;
+    }
+
+    [[nodiscard]] bool canWriteMetaData() const override
+    {
+        return false;
+    }
+
+    [[nodiscard]] int subsongCount() const override
+    {
+        return m_inner ? m_inner->subsongCount() : 1;
+    }
+
+    bool init(const AudioSource& source) override
+    {
+        m_inner.reset();
+        m_schemeDevice.reset();
+        m_schemeTrack = false;
+        if(!m_innerCreator) {
+            return false;
+        }
+
+        const QUrl sourceUrl{source.filepath};
+        m_schemeTrack       = sourceUrl.scheme() == u"foonic"_s && isSubsonicStreamUrl(sourceUrl);
+        AudioSource innerSource = source;
+        if(m_schemeTrack) {
+            const QString songId = QUrlQuery{sourceUrl}.queryItemValue(u"id"_s);
+            QUrl httpUrl;
+            m_schemeDevice = makeSchemeDevice(m_settings, m_network, m_streamNetwork, m_cache, songId, httpUrl);
+            if(!m_schemeDevice) {
+                return false;
+            }
+            innerSource.device             = m_schemeDevice.get();
+            innerSource.remoteStreamDevice = m_schemeDevice.get();
+            innerSource.filepath           = httpUrl.toString();
+        }
+        else if(!source.device || !isSubsonicStreamUrl(sourceUrl)) {
+            return false;
+        }
+
+        m_innerSource = innerSource;
+        m_inner       = m_innerCreator();
+        return m_inner && m_inner->init(innerSource);
+    }
+
+    bool readTrack(const AudioSource& source, Track& track) override
+    {
+        return m_inner && m_inner->readTrack(m_schemeTrack ? m_innerSource : source, track);
+    }
+
+    QByteArray readCover(const AudioSource& source, const Track& track, Track::Cover cover) override
+    {
+        if(!m_inner) {
+            return {};
+        }
+        QByteArray data = m_inner->readCover(m_schemeTrack ? m_innerSource : source, track, cover);
+        if(data.isEmpty() && cover == Track::Cover::Front) {
+            // Fooyin only fetches COVERART URLs for remote tracks; scheme tracks are virtual,
+            // so fall back to the server cover URL here when the file has no embedded art.
+            for(const QString& value : track.extraTag(QStringLiteral("COVERART"))) {
+                const QUrl url{value.trimmed()};
+                if(url.scheme() == u"http"_s || url.scheme() == u"https"_s) {
+                    data = fetchRemoteCover(url);
+                    if(!data.isEmpty()) {
+                        break;
+                    }
+                }
+            }
+        }
+        return data;
+    }
+
+private:
+    QByteArray fetchRemoteCover(const QUrl& url)
+    {
+        if(!m_streamNetwork || !url.isValid()) {
+            return {};
+        }
+
+        // Heap state captured by the reply lambda: on the timeout path this function returns
+        // while the reply is still in flight, so the lambda must never touch stack objects.
+        struct FetchState
+        {
+            QByteArray data;
+        };
+        const auto state = std::make_shared<FetchState>();
+        QEventLoop loop;
+        const QPointer<QEventLoop> loopGuard{&loop};
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        QMetaObject::invokeMethod(m_streamNetwork.get(), [this, url, state, loopGuard] {
+            QNetworkRequest request = makeNetworkRequest(
+                url, NetworkRequestOption::AlwaysNetwork | NetworkRequestOption::AcceptAny);
+            request.setTransferTimeout(10000);
+            request.setRawHeader("Accept-Encoding", "identity");
+            auto* reply = m_streamNetwork->get(request);
+            QObject::connect(reply, &QNetworkReply::finished, reply, [state, loopGuard, reply] {
+                if(reply->error() == QNetworkReply::NoError) {
+                    state->data = reply->readAll();
+                }
+                reply->deleteLater();
+                if(loopGuard) {
+                    loopGuard->quit();
+                }
+            });
+        });
+        loop.exec();
+        return state->data;
+    }
+
+    ReaderCreator m_innerCreator;
+    SettingsManager* m_settings;
+    std::shared_ptr<NetworkAccessManager> m_network;
+    std::shared_ptr<QNetworkAccessManager> m_streamNetwork;
+    std::shared_ptr<SessionCache> m_cache;
+    // Declared before m_inner so the inner reader is destroyed while its device is alive.
+    std::unique_ptr<SubsonicStreamDevice> m_schemeDevice;
+    std::unique_ptr<AudioReader> m_inner;
+    AudioSource m_innerSource;
+    bool m_schemeTrack{false};
+};
 } // namespace
 
 void registerSubsonicRemotePlayback(const std::shared_ptr<AudioLoader>& loader,
@@ -1531,5 +1706,21 @@ void registerSubsonicRemotePlayback(const std::shared_ptr<AudioLoader>& loader,
     loader->addDecoder(u"Foonic Remote"_s, [ffmpeg, settings, network, streamNetwork, decoderCache] {
         return std::make_unique<SubsonicDecoder>(ffmpeg, settings, network, streamNetwork, decoderCache);
     }, 0);
+
+    ReaderCreator ffmpegReader;
+    for(const auto& entry : loader->readers()) {
+        if(entry.name.compare(u"FFmpeg"_s, Qt::CaseInsensitive) == 0) {
+            ffmpegReader = entry.creator;
+            break;
+        }
+    }
+    if(ffmpegReader) {
+        loader->addReader(u"Foonic Remote"_s, [ffmpegReader, settings, network, streamNetwork, decoderCache] {
+            return std::make_unique<SubsonicReader>(ffmpegReader, settings, network, streamNetwork, decoderCache);
+        }, 0);
+    }
+    else {
+        qCWarning(SUBSONIC) << "FFmpeg reader not found; Subsonic cover/metadata reading is unavailable";
+    }
 }
 } // namespace Fooyin::Subsonic

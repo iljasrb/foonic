@@ -45,7 +45,8 @@ public:
     void getPlaylist(const QString& id, ObjectCallback callback);
     void getMusicFolders(ArrayCallback callback);
     /*! Searches artists/albums/songs server-side (search3, falling back to search2). */
-    void search(const QString& query, int artistCount, int albumCount, int songCount, SearchCallback callback);
+    void search(const QString& query, int artistCount, int albumCount, int songCount, SearchCallback callback,
+                int songOffset = 0);
     void ping(ObjectCallback callback);
 
     //! Reports a now-playing (@p submission false) or completed-play (@p submission true) event.

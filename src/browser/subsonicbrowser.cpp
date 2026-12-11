@@ -84,6 +84,7 @@ enum ItemKind : uint8_t
 constexpr int MaxPlaylistFetches = 4;
 // Page size for getAlbumList2 album listings (the "Load more" row fetches the next page).
 constexpr int AlbumPageSize = 100;
+constexpr int SearchSongPageSize = 60;
 
 QJsonArray asArray(const QJsonValue& value)
 {
@@ -193,6 +194,14 @@ QString serverQueryFor(const QList<FilterTerm>& terms)
         }
     }
     return parts.join(u' ');
+}
+
+bool needsLocalMatching(const QList<FilterTerm>& terms, Fooyin::Subsonic::MatchMode mode)
+{
+    return mode != Fooyin::Subsonic::MatchMode::Contains
+        || std::any_of(terms.cbegin(), terms.cend(), [](const FilterTerm& term) {
+               return term.negated || !term.field.isEmpty();
+           });
 }
 
 bool termMatches(const FilterTerm& term, const QHash<QString, QString>& fields)
@@ -655,12 +664,32 @@ SubsonicBrowser::SubsonicBrowser(std::shared_ptr<NetworkAccessManager> network, 
     m_tree->setIconSize(QSize{24, 24});
     m_tree->setAlternatingRowColors(true);
     m_tree->setRootIsDecorated(true);
-    header->setStretchLastSection(false);
+    header->setStretchLastSection(true);
     header->setStretchEnabled(true);
     header->setHeaderSectionWidths({{0, 0.50}, {1, 0.12}, {2, 0.14}, {3, 0.10}, {4, 0.06}, {5, 0.08}});
     for(int column : {1, 2, 4, 5}) {
         header->hideHeaderSection(column);
     }
+
+    const QByteArray defaultColumns = header->saveHeaderState(false);
+    const auto columnsSetting = QLatin1StringView{BrowserColumnsSetting};
+    const auto restoreColumns = [header, defaultColumns](const QVariant& value) {
+        QByteArray state = value.toByteArray();
+        if(state.isEmpty()) {
+            state = defaultColumns;
+        }
+        if(state != header->saveHeaderState(false)) {
+            header->restoreHeaderState(state, false);
+        }
+    };
+    restoreColumns(m_settings->value(columnsSetting));
+    m_settings->subscribe(columnsSetting, header, restoreColumns);
+    connect(header, &AutoHeaderView::layoutEdited, this, [this, header, columnsSetting] {
+        if(m_settings->set(columnsSetting, header->saveHeaderState(false))) {
+            m_settings->storeSettings();
+        }
+    });
+
     m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_tree->setDragEnabled(true);
     m_tree->setDragDropMode(QAbstractItemView::DragOnly);
@@ -744,6 +773,8 @@ void SubsonicBrowser::refresh()
     m_playlistScanQueue.clear();
     ++m_playlistScanToken; // cancel any scan still in flight
     m_searchResultReady = false;
+    m_searchSongMatches.clear();
+    m_searchSongOffset = 0;
     m_albumsByArtist.clear();
     m_songsByAlbum.clear();
     m_filterMode = false;
@@ -822,6 +853,9 @@ void SubsonicBrowser::onExpanded(QTreeWidgetItem* item)
         m_expandedKeys.insert(key);
     }
     ensureChildrenLoaded(item);
+    if(item->data(0, KindRole).toInt() == Album) {
+        searchMoreAlbumSongs();
+    }
 }
 
 void SubsonicBrowser::onCollapsed(QTreeWidgetItem* item)
@@ -1149,7 +1183,7 @@ void SubsonicBrowser::populateChildren(QTreeWidgetItem* item, int kind, const QJ
         for(const QJsonValue& value : songs) {
             const QJsonObject song = value.toObject();
             auto* track = createSongItem(item, song);
-            if(m_filterMode && !m_searchSongIds.contains(song.value(u"id"_s).toString())) {
+            if(m_filterMode && !m_searchSongMatches.value(song.value(u"id"_s).toString())) {
                 for(int column = 0; column < m_tree->columnCount(); ++column) {
                     track->setForeground(column, muted);
                 }
@@ -1174,6 +1208,9 @@ void SubsonicBrowser::populateChildren(QTreeWidgetItem* item, int kind, const QJ
     }
 
     restoreExpansion(item);
+    if(kind == Album && item->isExpanded()) {
+        searchMoreAlbumSongs();
+    }
 }
 
 QTreeWidgetItem* SubsonicBrowser::createArtistItem(const QJsonObject& artist, QTreeWidgetItem* parent)
@@ -1733,6 +1770,7 @@ void SubsonicBrowser::showHeaderMenu(const QPoint& pos)
                 header->showHeaderSection(column);
             }
         }
+        Q_EMIT header->layoutEdited();
     });
     menu.exec(global);
 }
@@ -1874,13 +1912,18 @@ void SubsonicBrowser::applyCover(QTreeWidgetItem* item, const QString& coverArtI
         if(oversized) {
             reader.setScaledSize(size.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio));
         }
-        const QPixmap image = QPixmap::fromImage(reader.read());
+        QPixmap image = QPixmap::fromImage(reader.read());
         if(image.isNull()) {
             return;
         }
+        // Some image formats ignore the scaled-size hint; bound the thumbnail either way.
+        const bool tooBig = image.width() > ThumbnailSize || image.height() > ThumbnailSize;
+        if(tooBig) {
+            image = image.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
 
         QSaveFile file{path};
-        if(file.open(QIODevice::WriteOnly) && (oversized ? image.save(&file, "PNG") : file.write(data) == data.size())) {
+        if(file.open(QIODevice::WriteOnly) && ((oversized || tooBig) ? image.save(&file, "PNG") : file.write(data) == data.size())) {
             file.commit();
         }
         QPixmapCache::insert(path, image);
@@ -1900,6 +1943,9 @@ void SubsonicBrowser::applyFilter()
     }
 
     m_applyingFilter = true;
+    m_filterTimer->stop();
+    m_searchSongMatches.clear();
+    m_searchSongOffset = 0;
 
     if(m_filterText.isEmpty()) {
         ++m_searchGeneration; // drop any in-flight search results
@@ -1928,9 +1974,10 @@ void SubsonicBrowser::applyFilter()
             renderSearchView();
         }
         else {
-            m_client->search(query, m_searchArtists ? 30 : 0, m_searchAlbums ? 30 : 0, m_searchSongs ? 60 : 0,
+            m_client->search(query, m_searchArtists ? 30 : 0, m_searchAlbums ? 30 : 0,
+                             m_searchSongs ? SearchSongPageSize : 0,
                              [this, generation](const QJsonObject& result, const QString& error) {
-                                 if(generation != m_searchGeneration) {
+                                 if(generation != m_searchGeneration || m_filterTimer->isActive()) {
                                      return;
                                  }
                                  if(!error.isEmpty()) {
@@ -1939,6 +1986,9 @@ void SubsonicBrowser::applyFilter()
                                  }
                                  m_searchResult      = result;
                                  m_searchResultReady = true;
+                                 if(m_searchSongs) {
+                                     rememberSearchSongPage(asArray(result.value(u"song"_s)), 0);
+                                 }
                                  renderSearchView();
                              });
         }
@@ -1953,7 +2003,6 @@ void SubsonicBrowser::clearTree()
     ++m_treeGeneration;
     m_pendingLoads.clear();
     m_loading.clear();
-    m_searchSongIds.clear();
     m_albumListHeader = nullptr;
     m_albumListMore   = nullptr;
     m_albumListLoaded = 0;
@@ -2072,6 +2121,72 @@ void SubsonicBrowser::renderSearchView()
     }
 }
 
+void SubsonicBrowser::rememberSearchSongPage(const QJsonArray& songs, int offset)
+{
+    const auto terms = parseFilter(m_filterText, m_matchMode);
+    const bool precise = needsLocalMatching(terms, m_matchMode);
+    bool newSong = false;
+    for(const QJsonValue& value : songs) {
+        const QJsonObject song = value.toObject();
+        const QString id = song.value(u"id"_s).toString();
+        if(!id.isEmpty() && !m_searchSongMatches.contains(id)) {
+            m_searchSongMatches.insert(id, !precise || matchesFilter(terms, m_matchMode, songFields(song)));
+            newSong = true;
+        }
+    }
+
+    // A server that ignores songOffset can repeat a full page.
+    m_searchSongOffset = newSong && songs.size() >= SearchSongPageSize
+        ? offset + static_cast<int>(songs.size())
+        : 0;
+}
+
+void SubsonicBrowser::searchMoreAlbumSongs()
+{
+    if(!m_filterMode || m_searchSongOffset <= 0 || m_filterTimer->isActive()) {
+        return;
+    }
+
+    const auto terms = parseFilter(m_filterText, m_matchMode);
+    for(QTreeWidgetItemIterator it{m_tree}; *it; ++it) {
+        const auto* row = *it;
+        const auto* parent = row->parent();
+        if(row->data(0, KindRole).toInt() != Song || !parent || parent->data(0, KindRole).toInt() != Album
+           || !parent->isExpanded() || m_searchSongMatches.contains(row->data(0, IdRole).toString())
+           || !matchesFilter(terms, m_matchMode, songFields(row->data(0, JsonRole).toJsonObject()))) {
+            continue;
+        }
+
+        // Use the album metadata to decide whether to look for more results. Only the server
+        // response can confirm a match and undim the row.
+        const int offset = m_searchSongOffset;
+        const int generation = m_searchGeneration;
+        m_searchSongOffset = -1;
+        m_client->search(serverQueryFor(terms), 0, 0, SearchSongPageSize,
+                         [this, generation, offset](const QJsonObject& result, const QString& error) {
+            if(generation != m_searchGeneration || m_filterTimer->isActive()) {
+                return;
+            }
+            if(!error.isEmpty()) {
+                m_searchSongOffset = 0;
+                return;
+            }
+            rememberSearchSongPage(asArray(result.value(u"song"_s)), offset);
+            for(QTreeWidgetItemIterator rows{m_tree}; *rows; ++rows) {
+                auto* track = *rows;
+                if(track->data(0, KindRole).toInt() == Song && track->foreground(0).style() != Qt::NoBrush
+                   && m_searchSongMatches.value(track->data(0, IdRole).toString())) {
+                    for(int column = 0; column < m_tree->columnCount(); ++column) {
+                        track->setForeground(column, {});
+                    }
+                }
+            }
+            searchMoreAlbumSongs();
+        }, offset);
+        return;
+    }
+}
+
 void SubsonicBrowser::buildSearchTree(const QJsonObject& result)
 {
     clearTree();
@@ -2080,13 +2195,7 @@ void SubsonicBrowser::buildSearchTree(const QJsonObject& result)
 
     // Plain "contains" searches keep the server's own matching; once the user picks a word mode or
     // uses field:/negation syntax we re-filter the server results ourselves.
-    bool precise = m_matchMode != MatchMode::Contains;
-    for(const FilterTerm& term : terms) {
-        if(term.negated || !term.field.isEmpty()) {
-            precise = true;
-            break;
-        }
-    }
+    const bool precise = needsLocalMatching(terms, m_matchMode);
 
     const auto filterArray = [&terms, this](
                                  const QJsonArray& array,
@@ -2154,9 +2263,7 @@ void SubsonicBrowser::buildSearchTree(const QJsonObject& result)
         auto* header = createResultHeader(tr("Songs (%1)").arg(songs.size()));
         m_tree->addTopLevelItem(header);
         for(const QJsonValue& value : songs) {
-            const QJsonObject song = value.toObject();
-            m_searchSongIds.insert(song.value(u"id"_s).toString());
-            createSongItem(header, song);
+            createSongItem(header, value.toObject());
         }
         total += songs.size();
     }

@@ -155,6 +155,8 @@ private:
     void pumpPlaylistScan();
     void renderSearchView();
     void buildSearchTree(const QJsonObject& result);
+    void rememberSearchSongPage(const QJsonArray& songs, int offset);
+    void searchMoreAlbumSongs();
     QTreeWidgetItem* createResultHeader(const QString& title);
     QTreeWidgetItem* createPlaylistItem(QTreeWidgetItem* parent, const QJsonObject& playlist);
     QTreeWidgetItem* createArtistItem(const QJsonObject& artist, QTreeWidgetItem* parent = nullptr);
@@ -203,7 +205,8 @@ private:
     int m_playlistScanTotal{0};
     int m_playlistScanDone{0};
     QJsonObject m_searchResult;
-    QSet<QString> m_searchSongIds;
+    QHash<QString, bool> m_searchSongMatches;
+    int m_searchSongOffset{0}; // 0 at the end of the results, -1 while a page is in flight
     bool m_searchResultReady{false};
     QHash<QString, QJsonArray> m_albumsByArtist;
     QHash<QString, QJsonArray> m_songsByAlbum;

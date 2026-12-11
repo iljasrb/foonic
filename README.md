@@ -20,9 +20,9 @@ Subsonic-compatible server (Navidrome, Gonic, Airsonic, ...).
 
 - Browse artists, albums, playlists and search results; double-click a song to play it.
 - Use **View** in the browser to find discovery lists, sort options and search options. Right-click
-  the column header to show more track details.
-- Albums opened from search show every track. Tracks outside the song results are dimmed and
-  remain selectable.
+  the column header to show or hide track details. Foonic remembers the column layout.
+- Albums opened from search show every track and can highlight song matches beyond the first
+  page of results. Dimmed tracks remain selectable.
 - Drag tracks onto a fooyin playlist, or use the context menu to Play, Play Next, Add to Queue,
   Download to Library, star/unstar, or add to a server playlist.
 - The **Foonic Browser** layout widget can be embedded under **Internet**.

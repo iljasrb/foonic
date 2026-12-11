@@ -8,6 +8,7 @@
 
 #include <utils/settings/settingsmanager.h>
 
+#include <QByteArray>
 #include <QLoggingCategory>
 #include <QStandardPaths>
 #include <QString>
@@ -18,6 +19,7 @@ Q_DECLARE_LOGGING_CATEGORY(SUBSONIC)
 
 namespace Fooyin::Subsonic {
 constexpr auto SettingsPageId = "Fooyin.Subsonic.Settings";
+constexpr auto BrowserColumnsSetting = "Subsonic/BrowserColumns";
 
 struct SubsonicSettings
 {
@@ -77,6 +79,7 @@ inline void registerSubsonicSettings(SettingsManager* settings)
     settings->createSetting(QStringLiteral("Subsonic/ArtistSort"), 0);
     settings->createSetting(QStringLiteral("Subsonic/AlbumSort"), 0);
     settings->createSetting(QStringLiteral("Subsonic/PlaylistSort"), 0);
+    settings->createSetting(QLatin1StringView{BrowserColumnsSetting}, QByteArray{});
 }
 
 inline SubsonicSettings loadSubsonicSettings(SettingsManager* settings)

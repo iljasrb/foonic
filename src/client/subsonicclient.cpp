@@ -274,14 +274,17 @@ void SubsonicClient::deletePlaylist(const QString& id, ResultCallback callback)
 }
 
 void SubsonicClient::search(const QString& query, int artistCount, int albumCount, int songCount,
-                            SearchCallback callback)
+                            SearchCallback callback, int songOffset)
 {
-    const auto makeQuery = [query, artistCount, albumCount, songCount] {
+    const auto makeQuery = [query, artistCount, albumCount, songCount, songOffset] {
         QUrlQuery q;
         addQueryValue(q, u"query"_s, query);
         q.addQueryItem(u"artistCount"_s, QString::number(artistCount));
         q.addQueryItem(u"albumCount"_s, QString::number(albumCount));
         q.addQueryItem(u"songCount"_s, QString::number(songCount));
+        if(songOffset > 0) {
+            q.addQueryItem(u"songOffset"_s, QString::number(songOffset));
+        }
         return q;
     };
 

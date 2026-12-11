@@ -34,7 +34,7 @@ struct SubsonicSettings
     QString musicFolderId;             // limit browsing/search to one server folder; empty = all
     QString libraryDir;                // albums/songs downloaded here are added to the fooyin library
     int sessionCacheMb{2048};          // disk cache for the current session, shared by all playback devices
-    int coverArtSize{0};              // requested cover width in pixels, or 0 for the original
+    int coverArtSize{1024};           // requested cover width in pixels, or 0 for the original
     bool scrobblePlays{true};          // report now-playing + play counts back to the server
 
     bool operator==(const SubsonicSettings&) const = default;
@@ -74,7 +74,7 @@ inline void registerSubsonicSettings(SettingsManager* settings)
     settings->createSetting(QStringLiteral("Subsonic/MusicFolderId"), QString{});
     settings->createSetting(QStringLiteral("Subsonic/LibraryDir"), defaultLibraryDir());
     settings->createSetting(QStringLiteral("Subsonic/SessionCacheMb"), 2048);
-    settings->createSetting(QStringLiteral("Subsonic/CoverArtSize"), 0);
+    settings->createSetting(QStringLiteral("Subsonic/CoverArtSize"), 1024);
     settings->createSetting(QStringLiteral("Subsonic/ScrobblePlays"), true);
     settings->createSetting(QStringLiteral("Subsonic/ArtistSort"), 0);
     settings->createSetting(QStringLiteral("Subsonic/AlbumSort"), 0);

@@ -147,6 +147,7 @@ private:
     void clearFilter();
     void updateDownloadedColumn();
     void applyCover(QTreeWidgetItem* item, const QString& coverArtId);
+    void startCoverRequest(const QString& coverArtId);
     void applyFilter();
     void clearTree();
     void rebuildArtistTree();
@@ -196,6 +197,8 @@ private:
     QList<QAction*> m_matchActions;
     QString m_coverDirectory;
     QHash<QString, QList<QPersistentModelIndex>> m_coverRequests;
+    QStringList m_pendingCoverIds;
+    int m_activeCoverRequests{0};
     QList<QJsonObject> m_artists;
     QList<QJsonObject> m_playlists;
     QHash<QString, QJsonArray> m_playlistEntries;

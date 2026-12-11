@@ -34,7 +34,7 @@ Subsonic-compatible server (Navidrome, Gonic, Airsonic, ...).
 Settings are under **Settings → Foonic**:
 
 - **Connection**: server URL, username/password or API key, and SSL handling.
-- **Browsing**: music folder and playback cover-art size (server original by default).
+- **Browsing**: music folder and playback cover-art size (1024 px by default; select Original for the server's full image).
 - **Stream format / max bitrate**: play the original file (default) or transcode.
 - **Session cache**: disk space used for the current fooyin session. Each track's download is
   cached in one shared file, reused by priming and playback. The cache is deleted when fooyin

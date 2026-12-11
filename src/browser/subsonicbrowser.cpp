@@ -67,6 +67,8 @@ constexpr int IdRole     = Qt::UserRole + 1;
 constexpr int JsonRole   = Qt::UserRole + 2;
 constexpr int LoadedRole = Qt::UserRole + 3;
 constexpr int ThumbnailSize = 96;
+// Navidrome asks clients to send only a few getCoverArt requests at a time (HTTP 429 beyond that).
+constexpr int MaxCoverRequests = 4;
 
 enum ItemKind : uint8_t
 {
@@ -1893,45 +1895,62 @@ void SubsonicBrowser::applyCover(QTreeWidgetItem* item, const QString& coverArtI
     auto& rows = m_coverRequests[path];
     rows.append(m_tree->indexFromItem(item));
     if(rows.size() > 1) {
-        return;
+        return; // already in flight or queued for this cover
     }
+
+    if(m_activeCoverRequests < MaxCoverRequests) {
+        startCoverRequest(coverArtId);
+    }
+    else {
+        m_pendingCoverIds.push_back(coverArtId);
+    }
+}
+
+void SubsonicBrowser::startCoverRequest(const QString& coverArtId)
+{
+    const QString path = coverCachePath(coverArtId);
+    ++m_activeCoverRequests;
 
     auto* reply = m_client->getCoverArt(coverArtId, ThumbnailSize);
     connect(reply, &QNetworkReply::finished, this, [this, reply, path] {
+        --m_activeCoverRequests;
         const auto rows = m_coverRequests.take(path);
-        if(reply->error() != QNetworkReply::NoError) {
-            return;
-        }
 
-        QByteArray data = reply->readAll();
-        QBuffer buffer{&data};
-        buffer.open(QIODevice::ReadOnly);
-        QImageReader reader{&buffer};
-        const QSize size = reader.size();
-        const bool oversized = size.width() > ThumbnailSize || size.height() > ThumbnailSize;
-        if(oversized) {
-            reader.setScaledSize(size.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio));
-        }
-        QPixmap image = QPixmap::fromImage(reader.read());
-        if(image.isNull()) {
-            return;
-        }
-        // Some image formats ignore the scaled-size hint; bound the thumbnail either way.
-        const bool tooBig = image.width() > ThumbnailSize || image.height() > ThumbnailSize;
-        if(tooBig) {
-            image = image.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        }
-
-        QSaveFile file{path};
-        if(file.open(QIODevice::WriteOnly) && ((oversized || tooBig) ? image.save(&file, "PNG") : file.write(data) == data.size())) {
-            file.commit();
-        }
-        QPixmapCache::insert(path, image);
-        const QIcon icon{image};
-        for(const auto& row : rows) {
-            if(row.isValid()) {
-                m_tree->itemFromIndex(row)->setIcon(0, icon);
+        if(reply->error() == QNetworkReply::NoError) {
+            QByteArray data = reply->readAll();
+            QBuffer buffer{&data};
+            buffer.open(QIODevice::ReadOnly);
+            QImageReader reader{&buffer};
+            const QSize size = reader.size();
+            const bool oversized = size.width() > ThumbnailSize || size.height() > ThumbnailSize;
+            if(oversized) {
+                reader.setScaledSize(size.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio));
             }
+            QPixmap image = QPixmap::fromImage(reader.read());
+            if(!image.isNull()) {
+                // Some image formats ignore the scaled-size hint; bound the thumbnail either way.
+                const bool tooBig = image.width() > ThumbnailSize || image.height() > ThumbnailSize;
+                if(tooBig) {
+                    image = image.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                }
+
+                QSaveFile file{path};
+                if(file.open(QIODevice::WriteOnly)
+                   && ((oversized || tooBig) ? image.save(&file, "PNG") : file.write(data) == data.size())) {
+                    file.commit();
+                }
+                QPixmapCache::insert(path, image);
+                const QIcon icon{image};
+                for(const auto& row : rows) {
+                    if(row.isValid()) {
+                        m_tree->itemFromIndex(row)->setIcon(0, icon);
+                    }
+                }
+            }
+        }
+
+        while(m_activeCoverRequests < MaxCoverRequests && !m_pendingCoverIds.isEmpty()) {
+            startCoverRequest(m_pendingCoverIds.takeFirst());
         }
     });
 }

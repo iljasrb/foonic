@@ -40,7 +40,6 @@ public:
 private:
     void startScrobble(const Track& track);
     void maybeScrobble(uint64_t positionMs);
-    [[nodiscard]] QString songIdForTrack(const Track& track) const;
 
     void updatePinnedTracks();
 

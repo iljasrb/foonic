@@ -12,36 +12,40 @@
 #include "subsonicstreamutils.h"
 #include "subsonictrack.h"
 
-#include <gui/playlist/playlistinteractor.h>
-#include <gui/trackmimedata.h>
 #include <core/network/networkaccessmanager.h>
 #include <core/player/playercontroller.h>
+#include <gui/guiconstants.h>
+#include <gui/iconloader.h>
+#include <gui/playlist/playlistinteractor.h>
+#include <gui/trackmimedata.h>
+#include <gui/widgets/autoheaderview.h>
+#include <gui/widgets/elidedlabel.h>
 
 #include <utils/id.h>
 #include <utils/settings/settingsdialogcontroller.h>
 
 #include <QActionGroup>
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFont>
 #include <QHBoxLayout>
-#include <QHeaderView>
 #include <QIcon>
+#include <QImageReader>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonObject>
-#include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QNetworkReply>
-#include <QNetworkRequest>
+#include <QPersistentModelIndex>
 #include <QPixmap>
 #include <QPixmapCache>
-#include <QPushButton>
+#include <QSaveFile>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStandardPaths>
@@ -62,7 +66,7 @@ constexpr int KindRole   = Qt::UserRole;
 constexpr int IdRole     = Qt::UserRole + 1;
 constexpr int JsonRole   = Qt::UserRole + 2;
 constexpr int LoadedRole = Qt::UserRole + 3;
-constexpr int CoverRole  = Qt::UserRole + 4;
+constexpr int ThumbnailSize = 96;
 
 enum ItemKind : uint8_t
 {
@@ -443,12 +447,11 @@ SubsonicBrowser::SubsonicBrowser(std::shared_ptr<NetworkAccessManager> network, 
                                  SubsonicLibraryDownloader* libraryDownloads, SettingsManager* settings,
                                  QWidget* parent)
     : QWidget{parent}
-    , m_network{std::move(network)}
     , m_interactor{interactor}
     , m_libraryDownloads{libraryDownloads}
     , m_settings{settings}
-    , m_client{new SubsonicClient{m_network, loadSubsonicSettings(settings), this}}
-    , m_status{new QLabel{this}}
+    , m_client{new SubsonicClient{std::move(network), loadSubsonicSettings(settings), this}}
+    , m_status{new ElidedLabel{this}}
     , m_tree{new SubsonicTreeWidget{this}}
 {
     // Restore the saved sort choices (values are clamped in case the settings file was edited).
@@ -491,23 +494,38 @@ SubsonicBrowser::SubsonicBrowser(std::shared_ptr<NetworkAccessManager> network, 
                 });
     }
 
-    auto* refreshButton = new QPushButton{tr("Refresh"), this};
+    auto* refreshButton = new QToolButton{this};
+    refreshButton->setText(tr("Refresh"));
+    refreshButton->setToolTip(tr("Refresh server library"));
+    refreshButton->setAccessibleName(refreshButton->text());
+    Gui::setThemeIcon(refreshButton, Constants::Icons::RescanLibrary);
+
+    m_setupButton = new QToolButton{this};
+    m_setupButton->setText(tr("Set up server…"));
+    m_setupButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    connect(m_setupButton, &QToolButton::clicked, this, &SubsonicBrowser::openSettings);
 
     m_filter = new QLineEdit{this};
-    m_filter->setPlaceholderText(tr("Filter..."));
+    m_filter->setPlaceholderText(tr("Search server…"));
+    m_filter->setAccessibleName(tr("Search server"));
     m_filter->setClearButtonEnabled(true);
-    m_filter->setMaximumWidth(220);
+    m_filter->setToolTip(tr("Search artists, albums, songs and playlists.\n"
+                            "Fields: artist: album: title: genre: playlist: year:\n"
+                            "Prefix a term with '-' to exclude it."));
 
-    m_filterOptions = new QToolButton{this};
-    m_filterOptions->setPopupMode(QToolButton::InstantPopup);
-    m_filterOptions->setText(tr("Filter options"));
-    m_filterOptions->setToolTip(tr("Search scope and matching.\n"
-                                   "Fields: artist: album: title: genre: playlist: year:\n"
-                                   "Prefix a term with '-' to exclude it."));
+    auto* optionsButton = new QToolButton{this};
+    optionsButton->setPopupMode(QToolButton::InstantPopup);
+    optionsButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    optionsButton->setText(tr("View"));
+    optionsButton->setToolTip(tr("Browse, sort and search options"));
 
-    auto* filterMenu = new QMenu{m_filterOptions};
+    auto* options = new QMenu{optionsButton};
+    QMenu* discover = options->addMenu(tr("Discover"));
+    connect(discover->addAction(tr("Random songs")), &QAction::triggered, this, [this] { discoverSongs(false); });
+    connect(discover->addAction(tr("Starred songs")), &QAction::triggered, this, [this] { discoverSongs(true); });
 
-    QMenu* searchInMenu = filterMenu->addMenu(tr("Search in"));
+    QMenu* search = options->addMenu(tr("Search options"));
+    QMenu* searchInMenu = search->addMenu(tr("Search in"));
     const auto addScope = [this, searchInMenu](const QString& text, bool& flag) {
         auto* action = searchInMenu->addAction(text);
         action->setCheckable(true);
@@ -523,7 +541,7 @@ SubsonicBrowser::SubsonicBrowser(std::shared_ptr<NetworkAccessManager> network, 
     addScope(tr("Songs"), m_searchSongs);
     addScope(tr("Playlists"), m_searchPlaylists);
 
-    QMenu* matchMenu = filterMenu->addMenu(tr("Matching"));
+    QMenu* matchMenu = search->addMenu(tr("Matching"));
     auto* matchGroup = new QActionGroup{matchMenu};
     matchGroup->setExclusive(true);
     const auto addMatch = [this, matchMenu, matchGroup](const QString& text, MatchMode mode) {
@@ -542,11 +560,11 @@ SubsonicBrowser::SubsonicBrowser(std::shared_ptr<NetworkAccessManager> network, 
     addMatch(tr("All words"), MatchMode::AllWords);
     addMatch(tr("Any word"), MatchMode::AnyWord);
 
-    filterMenu->addSeparator();
-    connect(filterMenu->addAction(tr("Clear filter")), &QAction::triggered, this, &SubsonicBrowser::clearFilter);
-    filterMenu->addSeparator();
+    search->addSeparator();
+    connect(search->addAction(tr("Reset search")), &QAction::triggered, this, &SubsonicBrowser::clearFilter);
 
-    QMenu* artistSortMenu = filterMenu->addMenu(tr("Sort artists"));
+    options->addSeparator();
+    QMenu* artistSortMenu = options->addMenu(tr("Sort artists"));
     auto* sortGroup = new QActionGroup{artistSortMenu};
     sortGroup->setExclusive(true);
     const auto addSort = [this, artistSortMenu, sortGroup](const QString& text, ArtistSort mode) {
@@ -567,7 +585,7 @@ SubsonicBrowser::SubsonicBrowser(std::shared_ptr<NetworkAccessManager> network, 
     addSort(tr("Name (Z-A)"), ArtistSort::NameDescending);
     addSort(tr("Most albums"), ArtistSort::AlbumCount);
 
-    QMenu* playlistSortMenu = filterMenu->addMenu(tr("Sort playlists"));
+    QMenu* playlistSortMenu = options->addMenu(tr("Sort playlists"));
     auto* playlistSortGroup = new QActionGroup{playlistSortMenu};
     playlistSortGroup->setExclusive(true);
     const auto addPlaylistSort = [this, playlistSortMenu, playlistSortGroup](const QString& text,
@@ -589,7 +607,7 @@ SubsonicBrowser::SubsonicBrowser(std::shared_ptr<NetworkAccessManager> network, 
     addPlaylistSort(tr("Recently created"), PlaylistSort::Created);
     addPlaylistSort(tr("Recently changed"), PlaylistSort::Changed);
 
-    QMenu* albumsMenu = filterMenu->addMenu(tr("Sort albums"));
+    QMenu* albumsMenu = options->addMenu(tr("Sort albums"));
     auto* albumSortGroup = new QActionGroup{albumsMenu};
     albumSortGroup->setExclusive(true);
     const auto addAlbumSort = [this, albumsMenu, albumSortGroup](const QString& text, AlbumSort mode) {
@@ -616,26 +634,33 @@ SubsonicBrowser::SubsonicBrowser(std::shared_ptr<NetworkAccessManager> network, 
                                 AlbumSort::Starred}) {
         addAlbumSort(albumSortLabel(mode), mode);
     }
-    m_filterOptions->setMenu(filterMenu);
+    options->addSeparator();
+    connect(options->addAction(tr("Foonic settings…")), &QAction::triggered, this, &SubsonicBrowser::openSettings);
+    optionsButton->setMenu(options);
 
     m_filterTimer = new QTimer{this};
     m_filterTimer->setSingleShot(true);
     m_filterTimer->setInterval(150);
 
     auto* toolbar = new QHBoxLayout;
-    toolbar->setContentsMargins(10, 8, 10, 0);
+    toolbar->addWidget(m_filter, 1);
+    toolbar->addWidget(m_setupButton);
     toolbar->addWidget(refreshButton);
-    toolbar->addWidget(m_status, 1);
-    toolbar->addWidget(m_filterOptions);
-    toolbar->addWidget(m_filter);
+    toolbar->addWidget(optionsButton);
 
+    auto* header = new AutoHeaderView{Qt::Horizontal, m_tree};
+    m_tree->setHeader(header);
     m_tree->setHeaderLabels({tr("Name"), tr("Artist"), tr("Album"), tr("Length"), tr("Size"), tr("Downloaded")});
     m_tree->setUniformRowHeights(true);
     m_tree->setIconSize(QSize{24, 24});
     m_tree->setAlternatingRowColors(true);
     m_tree->setRootIsDecorated(true);
-    m_tree->header()->setSectionResizeMode(QHeaderView::Interactive);
-    m_tree->header()->setStretchLastSection(true);
+    header->setStretchLastSection(false);
+    header->setStretchEnabled(true);
+    header->setHeaderSectionWidths({{0, 0.50}, {1, 0.12}, {2, 0.14}, {3, 0.10}, {4, 0.06}, {5, 0.08}});
+    for(int column : {1, 2, 4, 5}) {
+        header->hideHeaderSection(column);
+    }
     m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_tree->setDragEnabled(true);
     m_tree->setDragDropMode(QAbstractItemView::DragOnly);
@@ -644,10 +669,12 @@ SubsonicBrowser::SubsonicBrowser(std::shared_ptr<NetworkAccessManager> network, 
 
     auto* layout = new QVBoxLayout{this};
     layout->setContentsMargins({});
+    layout->setSpacing(4);
     layout->addLayout(toolbar);
     layout->addWidget(m_tree, 1);
+    layout->addWidget(m_status);
 
-    connect(refreshButton, &QPushButton::clicked, this, &SubsonicBrowser::refresh);
+    connect(refreshButton, &QToolButton::clicked, this, &SubsonicBrowser::refresh);
     connect(m_filterTimer, &QTimer::timeout, this, &SubsonicBrowser::applyFilter);
     connect(m_filter, &QLineEdit::textChanged, this, [this](const QString& text) {
         m_filterText = text.trimmed();
@@ -689,23 +716,24 @@ SubsonicBrowser::SubsonicBrowser(std::shared_ptr<NetworkAccessManager> network, 
 
     // Refresh once the (modeless) settings dialog is closed so config changes take effect.
     if(auto* controller = m_settings->settingsDialog()) {
-        connect(controller, &SettingsDialogController::closing, this, [this] {
-            m_client->setSettings(loadSubsonicSettings(m_settings));
-            m_coverRequests.clear();
+        connect(controller, &SettingsDialogController::closing, this,
+                [this, previous = loadSubsonicSettings(m_settings)]() mutable {
+            const auto current = loadSubsonicSettings(m_settings);
+            if(current == previous) {
+                return;
+            }
+            previous = current;
             refresh();
         });
     }
 
-    if(loadSubsonicSettings(m_settings).isValid()) {
-        refresh();
-    } else {
-        setStatus(tr("Set up a Subsonic server to get started."));
-    }
+    refresh();
 }
 
 void SubsonicBrowser::refresh()
 {
     ++m_generation;
+    ++m_searchGeneration;
     // Remember where the user was so the rebuilt (and lazily reloaded) tree can restore it.
     m_pendingScroll = m_tree->verticalScrollBar()->value();
     clearTree();
@@ -721,12 +749,20 @@ void SubsonicBrowser::refresh()
     m_filterMode = false;
 
     const SubsonicSettings settings = loadSubsonicSettings(m_settings);
+    m_setupButton->setVisible(!settings.isValid());
+    m_filter->setEnabled(settings.isValid());
     if(!settings.isValid()) {
         setStatus(tr("Set up a Subsonic server to get started."));
         return;
     }
 
     m_client->setSettings(settings);
+    const QString account = settings.authMode == u"apiKey"_s ? settings.apiKey : settings.username;
+    const QByteArray serverKey = QCryptographicHash::hash((settings.server + u'\n' + account).toUtf8(),
+                                                         QCryptographicHash::Sha256).toHex();
+    m_coverDirectory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+        + u"/foonic/thumbnails/"_s + QString::fromLatin1(serverKey);
+    QDir{}.mkpath(m_coverDirectory);
     setStatus(tr("Loading artists..."));
 
     const int generation = m_generation;
@@ -1035,18 +1071,20 @@ void SubsonicBrowser::loadChildren(QTreeWidgetItem* item, int kind, const QStrin
 
     const int treeGeneration = m_treeGeneration;
     auto callback = [this, item, kind, treeGeneration, expand](const QJsonObject& object, const QString& error) {
+        if(treeGeneration != m_treeGeneration) {
+            return;
+        }
         m_loading.erase(item);
 
-        if(treeGeneration == m_treeGeneration) {
-            if(error.isEmpty()) {
-                populateChildren(item, kind, object, expand);
-            } else {
-                while(item->childCount() > 0) {
-                    delete item->takeChild(0);
-                }
-                item->setData(0, LoadedRole, false);
-                setStatus(error);
+        if(error.isEmpty()) {
+            populateChildren(item, kind, object, expand);
+        }
+        else {
+            while(item->childCount() > 0) {
+                delete item->takeChild(0);
             }
+            item->setData(0, LoadedRole, false);
+            setStatus(error);
         }
 
         if(const auto pending = m_pendingLoads.find(item); pending != m_pendingLoads.end()) {
@@ -1107,8 +1145,15 @@ void SubsonicBrowser::populateChildren(QTreeWidgetItem* item, int kind, const QJ
     else if(kind == Album) {
         const QJsonArray songs = asArray(object.value(u"song"_s));
         m_songsByAlbum.insert(item->data(0, IdRole).toString(), songs);
+        const QBrush muted = m_tree->palette().brush(QPalette::PlaceholderText);
         for(const QJsonValue& value : songs) {
-            createSongItem(item, value.toObject());
+            const QJsonObject song = value.toObject();
+            auto* track = createSongItem(item, song);
+            if(m_filterMode && !m_searchSongIds.contains(song.value(u"id"_s).toString())) {
+                for(int column = 0; column < m_tree->columnCount(); ++column) {
+                    track->setForeground(column, muted);
+                }
+            }
         }
     }
     else if(kind == PlaylistNode) {
@@ -1148,7 +1193,6 @@ QTreeWidgetItem* SubsonicBrowser::createAlbumItem(QTreeWidgetItem* parent, const
     child->setText(2, QString::number(album.value(u"year"_s).toInt()));
     child->setData(0, KindRole, Album);
     child->setData(0, IdRole, album.value(u"id"_s).toString());
-    child->setData(0, CoverRole, album.value(u"coverArt"_s).toString());
     applyCover(child, album.value(u"coverArt"_s).toString());
     return child;
 }
@@ -1163,6 +1207,7 @@ QTreeWidgetItem* SubsonicBrowser::createSongItem(QTreeWidgetItem* parent, const 
                                       : title);
     child->setText(1, song.value(u"artist"_s).toString());
     child->setText(2, song.value(u"album"_s).toString());
+    child->setToolTip(0, tr("%1\n%2 — %3").arg(title, child->text(1), child->text(2)));
 
     const int seconds = song.value(u"duration"_s).toInt();
     if(seconds > 0) {
@@ -1177,7 +1222,6 @@ QTreeWidgetItem* SubsonicBrowser::createSongItem(QTreeWidgetItem* parent, const 
     child->setData(0, KindRole, Song);
     child->setData(0, IdRole, song.value(u"id"_s).toString());
     child->setData(0, JsonRole, song);
-    child->setData(0, CoverRole, song.value(u"coverArt"_s).toString());
     applyCover(child, song.value(u"coverArt"_s).toString());
 
     child->setText(5, downloadedText(song));
@@ -1323,9 +1367,9 @@ void SubsonicBrowser::showContextMenu(const QPoint& pos)
 {
     QTreeWidgetItem* item = m_tree->itemAt(pos);
     if(!item) {
-        showDiscoveryMenu(pos);
         return;
     }
+    const QPersistentModelIndex index{m_tree->indexFromItem(item)};
 
     if(!item->isSelected()) {
         m_tree->clearSelection();
@@ -1388,7 +1432,7 @@ void SubsonicBrowser::showContextMenu(const QPoint& pos)
     }
 
     QAction* chosen = menu.exec(m_tree->viewport()->mapToGlobal(pos));
-    if(!chosen) {
+    if(!chosen || !index.isValid()) {
         return;
     }
 
@@ -1421,7 +1465,8 @@ void SubsonicBrowser::showContextMenu(const QPoint& pos)
                 m_client->star(id, star);
             }
         }
-        setStatus(tr("Starred %1 song(s).").arg(ids.size()));
+        setStatus(star ? tr("Starred %n song(s).", nullptr, static_cast<int>(ids.size()))
+                       : tr("Unstarred %n song(s).", nullptr, static_cast<int>(ids.size())));
     }
     else if(playlistActions.contains(chosen)) {
         addSongsToServerPlaylist(playlistActions.value(chosen), songIds);
@@ -1447,7 +1492,7 @@ void SubsonicBrowser::showContextMenu(const QPoint& pos)
     }
 }
 
-void SubsonicBrowser::showDiscoveryMenu(const QPoint& pos)
+void SubsonicBrowser::discoverSongs(bool starred)
 {
     const SubsonicSettings settings = loadSubsonicSettings(m_settings);
     if(!settings.isValid()) {
@@ -1456,34 +1501,25 @@ void SubsonicBrowser::showDiscoveryMenu(const QPoint& pos)
     }
     m_client->setSettings(settings);
 
-    QMenu menu{this};
-    QAction* randomAction  = menu.addAction(tr("Random songs"));
-    QAction* starredAction = menu.addAction(tr("Starred songs"));
-
-    QAction* chosen = menu.exec(m_tree->viewport()->mapToGlobal(pos));
-    if(!chosen) {
-        return;
-    }
-
-    const auto show = [this](const QString& title, const QJsonArray& items, const QString& error) {
+    const int generation = m_treeGeneration;
+    const auto show = [this, generation, starred](const QJsonArray& items, const QString& error) {
+        if(generation != m_treeGeneration) {
+            return;
+        }
         if(!error.isEmpty()) {
             setStatus(error);
             return;
         }
-        showDiscoverySongs(title, items);
+        showDiscoverySongs(starred ? tr("Starred") : tr("Random"), items);
     };
 
-    if(chosen == randomAction) {
-        setStatus(tr("Loading random songs..."));
-        m_client->getRandomSongs([show](const QJsonArray& items, const QString& error) {
-            show(tr("Random"), items, error);
-        });
+    if(starred) {
+        setStatus(tr("Loading starred songs…"));
+        m_client->getStarred(show);
     }
-    else if(chosen == starredAction) {
-        setStatus(tr("Loading starred songs..."));
-        m_client->getStarred([show](const QJsonArray& items, const QString& error) {
-            show(tr("Starred"), items, error);
-        });
+    else {
+        setStatus(tr("Loading random songs…"));
+        m_client->getRandomSongs(show);
     }
 }
 
@@ -1561,7 +1597,9 @@ void SubsonicBrowser::showDiscoverySongs(const QString& title, const QJsonArray&
         return;
     }
 
+    delete m_discoveryHeader;
     auto* header = createResultHeader(tr("%1 (%2)").arg(title).arg(songs.size()));
+    m_discoveryHeader = header;
     m_tree->insertTopLevelItem(0, header);
     for(const QJsonValue& song : songs) {
         createSongItem(header, song.toObject());
@@ -1650,6 +1688,8 @@ void SubsonicBrowser::removeSongsFromPlaylist(QTreeWidgetItem* item)
     if(!playlist || playlist->data(0, KindRole).toInt() != PlaylistNode) {
         return;
     }
+    const QPersistentModelIndex playlistIndex{m_tree->indexFromItem(playlist)};
+    const QString playlistId = playlist->data(0, IdRole).toString();
 
     QList<int> indexes;
     for(QTreeWidgetItem* selected : m_tree->selectedItems()) {
@@ -1665,12 +1705,12 @@ void SubsonicBrowser::removeSongsFromPlaylist(QTreeWidgetItem* item)
         this, tr("Foonic"),
         tr("Remove %n song(s) from playlist \"%1\"?", "", indexes.size()).arg(playlist->text(0)),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    if(answer != QMessageBox::Yes) {
+    if(answer != QMessageBox::Yes || !playlistIndex.isValid()) {
         return;
     }
 
     m_client->setSettings(loadSubsonicSettings(m_settings));
-    m_client->removeFromPlaylist(playlist->data(0, IdRole).toString(), indexes,
+    m_client->removeFromPlaylist(playlistId, indexes,
                                  [this](bool ok, const QString& error) {
                                      setStatus(ok ? tr("Removed from playlist.") : error);
                                      if(ok) {
@@ -1681,38 +1721,20 @@ void SubsonicBrowser::removeSongsFromPlaylist(QTreeWidgetItem* item)
 
 void SubsonicBrowser::showHeaderMenu(const QPoint& pos)
 {
-    auto* header = m_tree->header();
-
+    auto* header = static_cast<AutoHeaderView*>(m_tree->header());
+    const QPoint global = header->viewport()->mapToGlobal(pos);
     QMenu menu{this};
+    header->addHeaderContextMenu(&menu, global);
     auto* showAll = menu.addAction(tr("Show all columns"));
-    menu.addSeparator();
-
-    for(int column{0}; column < m_tree->columnCount(); ++column) {
-        auto* action = menu.addAction(m_tree->headerItem()->text(column));
-        action->setCheckable(true);
-        action->setChecked(!m_tree->isColumnHidden(column));
-        connect(action, &QAction::toggled, this, [this, column, action](bool visible) {
-            if(!visible) {
-                int visibleCount{0};
-                for(int i{0}; i < m_tree->columnCount(); ++i) {
-                    if(!m_tree->isColumnHidden(i)) {
-                        ++visibleCount;
-                    }
-                }
-                if(visibleCount <= 1) {
-                    action->setChecked(true); // never hide the last visible column
-                    return;
-                }
+    showAll->setEnabled(header->hiddenSectionCount() > 0);
+    connect(showAll, &QAction::triggered, header, [header] {
+        for(int column = 0; column < header->count(); ++column) {
+            if(header->isSectionHidden(column)) {
+                header->showHeaderSection(column);
             }
-            m_tree->setColumnHidden(column, !visible);
-        });
-    }
-
-    if(menu.exec(header->viewport()->mapToGlobal(pos)) == showAll) {
-        for(int column{0}; column < m_tree->columnCount(); ++column) {
-            m_tree->setColumnHidden(column, false);
         }
-    }
+    });
+    menu.exec(global);
 }
 
 void SubsonicBrowser::playSelection(BrowserAction action)
@@ -1730,21 +1752,18 @@ void SubsonicBrowser::playSelection(BrowserAction action)
 
 Track SubsonicBrowser::trackForSong(const QJsonObject& song, const QString& filepath) const
 {
+    Track track = trackFromSong(song, filepath);
     const QString coverArt = song.value(u"coverArt"_s).toString();
-    const QString coverUrl
-        = coverArt.isEmpty()
-            ? QString{}
-            : m_client->coverArtUrl(coverArt, loadSubsonicSettings(m_settings).coverArtSize).toString();
-    return trackFromSong(song, filepath, coverUrl);
+    if(!coverArt.isEmpty() && filepath.startsWith(u"foonic://"_s)) {
+        track.replaceExtraTag(QLatin1StringView{CoverIdTag}, coverArt);
+    }
+    return track;
 }
 
 QString SubsonicBrowser::coverCachePath(const QString& coverArtId) const
 {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
-        + QStringLiteral("/foonic/covers");
-    QDir{}.mkpath(dir);
-    const QByteArray key = QCryptographicHash::hash(coverArtId.toUtf8(), QCryptographicHash::Sha1).toHex();
-    return dir + u'/' + QString::fromLatin1(key) + u".jpg"_s;
+    const auto key = QCryptographicHash::hash(coverArtId.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return m_coverDirectory + u'/' + QString::fromLatin1(key);
 }
 
 QString SubsonicBrowser::downloadedText(const QJsonObject& song) const
@@ -1782,7 +1801,7 @@ QString SubsonicBrowser::albumSortLabel(AlbumSort mode) const
 void SubsonicBrowser::clearFilter()
 {
     m_filter->clear();
-    m_filterText.clear();
+    m_filterTimer->stop();
     m_matchMode = MatchMode::Contains;
 
     // Signals are blocked: the flags are set here, and one applyFilter() covers the rest.
@@ -1817,71 +1836,61 @@ void SubsonicBrowser::updateDownloadedColumn()
 
 void SubsonicBrowser::applyCover(QTreeWidgetItem* item, const QString& coverArtId)
 {
-    if(!item || coverArtId.isEmpty()) {
+    if(coverArtId.isEmpty()) {
         return;
     }
 
-    QPixmap cached;
-    if(QPixmapCache::find(u"foonic-cover:"_s + coverArtId, &cached)) {
-        item->setIcon(0, QIcon{cached});
-        return;
-    }
-
-    requestCover(coverArtId);
-}
-
-void SubsonicBrowser::requestCover(const QString& coverArtId)
-{
-    if(m_coverRequests.contains(coverArtId)) {
-        return;
-    }
-
-    // Disk cache first, so a restart doesn't re-fetch every cover.
+    const QString path = coverCachePath(coverArtId);
     QPixmap pixmap;
-    if(pixmap.load(coverCachePath(coverArtId))) {
-        QPixmapCache::insert(u"foonic-cover:"_s + coverArtId, pixmap);
-        applyCoverToTree(coverArtId);
+    if(QPixmapCache::find(path, &pixmap)) {
+        item->setIcon(0, QIcon{pixmap});
+        return;
+    }
+    if(pixmap.load(path)) {
+        QPixmapCache::insert(path, pixmap);
+        item->setIcon(0, QIcon{pixmap});
         return;
     }
 
-    m_coverRequests.insert(coverArtId);
+    auto& rows = m_coverRequests[path];
+    rows.append(m_tree->indexFromItem(item));
+    if(rows.size() > 1) {
+        return;
+    }
 
-    QNetworkReply* reply = m_network->get(QNetworkRequest{m_client->coverArtUrl(coverArtId, 64)});
-    connect(reply, &QNetworkReply::finished, this, [this, reply, coverArtId] {
-        reply->deleteLater();
+    auto* reply = m_client->getCoverArt(coverArtId, ThumbnailSize);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, path] {
+        const auto rows = m_coverRequests.take(path);
+        if(reply->error() != QNetworkReply::NoError) {
+            return;
+        }
 
-        if(reply->error() == QNetworkReply::NoError) {
-            QPixmap downloaded;
-            if(downloaded.loadFromData(reply->readAll())) {
-                downloaded = downloaded.scaled(48, 48, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                QPixmapCache::insert(u"foonic-cover:"_s + coverArtId, downloaded);
-                downloaded.save(coverCachePath(coverArtId), "JPG");
-                applyCoverToTree(coverArtId);
-                return;
+        QByteArray data = reply->readAll();
+        QBuffer buffer{&data};
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader{&buffer};
+        const QSize size = reader.size();
+        const bool oversized = size.width() > ThumbnailSize || size.height() > ThumbnailSize;
+        if(oversized) {
+            reader.setScaledSize(size.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio));
+        }
+        const QPixmap image = QPixmap::fromImage(reader.read());
+        if(image.isNull()) {
+            return;
+        }
+
+        QSaveFile file{path};
+        if(file.open(QIODevice::WriteOnly) && (oversized ? image.save(&file, "PNG") : file.write(data) == data.size())) {
+            file.commit();
+        }
+        QPixmapCache::insert(path, image);
+        const QIcon icon{image};
+        for(const auto& row : rows) {
+            if(row.isValid()) {
+                m_tree->itemFromIndex(row)->setIcon(0, icon);
             }
         }
-
-        // Allow a later refresh to retry a failed download.
-        m_coverRequests.remove(coverArtId);
     });
-}
-
-void SubsonicBrowser::applyCoverToTree(const QString& coverArtId)
-{
-    QPixmap cached;
-    if(!QPixmapCache::find(u"foonic-cover:"_s + coverArtId, &cached)) {
-        return;
-    }
-
-    const QIcon icon{cached};
-    QTreeWidgetItemIterator it{m_tree};
-    while(*it) {
-        QTreeWidgetItem* item = *it;
-        if(item->data(0, CoverRole).toString() == coverArtId) {
-            item->setIcon(0, icon);
-        }
-        ++it;
-    }
 }
 
 void SubsonicBrowser::applyFilter()
@@ -1944,10 +1953,12 @@ void SubsonicBrowser::clearTree()
     ++m_treeGeneration;
     m_pendingLoads.clear();
     m_loading.clear();
+    m_searchSongIds.clear();
     m_albumListHeader = nullptr;
     m_albumListMore   = nullptr;
     m_albumListLoaded = 0;
     m_playlistsHeader = nullptr;
+    m_discoveryHeader = nullptr;
     m_tree->clear();
 }
 
@@ -1993,7 +2004,6 @@ QTreeWidgetItem* SubsonicBrowser::createPlaylistItem(QTreeWidgetItem* parent, co
     item->setText(2, tr("%1 songs").arg(playlist.value(u"songCount"_s).toInt()));
     item->setData(0, KindRole, PlaylistNode);
     item->setData(0, IdRole, playlist.value(u"id"_s).toString());
-    item->setData(0, CoverRole, playlist.value(u"coverArt"_s).toString());
     applyCover(item, playlist.value(u"coverArt"_s).toString());
     addPlaceholder(item);
     return item;
@@ -2144,7 +2154,9 @@ void SubsonicBrowser::buildSearchTree(const QJsonObject& result)
         auto* header = createResultHeader(tr("Songs (%1)").arg(songs.size()));
         m_tree->addTopLevelItem(header);
         for(const QJsonValue& value : songs) {
-            createSongItem(header, value.toObject());
+            const QJsonObject song = value.toObject();
+            m_searchSongIds.insert(song.value(u"id"_s).toString());
+            createSongItem(header, song);
         }
         total += songs.size();
     }
@@ -2160,5 +2172,6 @@ void SubsonicBrowser::buildSearchTree(const QJsonObject& result)
 void SubsonicBrowser::setStatus(const QString& text)
 {
     m_status->setText(text);
+    m_status->setToolTip(text);
 }
 } // namespace Fooyin::Subsonic

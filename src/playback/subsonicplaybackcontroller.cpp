@@ -16,12 +16,9 @@
 #include <core/track.h>
 
 #include <QUrl>
-#include <QUrlQuery>
 
 #include <algorithm>
 #include <utility>
-
-using namespace Qt::StringLiterals;
 
 namespace Fooyin::Subsonic {
 SubsonicPlaybackController::SubsonicPlaybackController(std::shared_ptr<NetworkAccessManager> network,
@@ -38,7 +35,7 @@ SubsonicPlaybackController::SubsonicPlaybackController(std::shared_ptr<NetworkAc
     }
 
     connect(m_player, &PlayerController::currentTrackChanged, this, [this](const Track& track) {
-        const QString newId = songIdForTrack(track);
+        const QString newId = streamSongId(QUrl{track.filepath()});
         qCDebug(SUBSONIC) << "current track" << newId;
 
         m_currentId = newId;
@@ -49,8 +46,7 @@ SubsonicPlaybackController::SubsonicPlaybackController(std::shared_ptr<NetworkAc
     connect(m_player, &PlayerController::upcomingTrackChanged, this,
             [this](const Player::UpcomingTrack& upcoming) {
                 const QUrl url{upcoming.track.track.filepath()};
-                const QString nextId
-                    = isSubsonicStreamUrl(url) ? QUrlQuery{url}.queryItemValue(u"id"_s) : QString{};
+                const QString nextId = streamSongId(url);
                 qCDebug(SUBSONIC) << "upcoming track" << nextId << "previous" << m_nextId;
 
                 if(nextId == m_nextId) {
@@ -61,12 +57,6 @@ SubsonicPlaybackController::SubsonicPlaybackController(std::shared_ptr<NetworkAc
                 updatePinnedTracks(); // unpin the previous next track
             });
     connect(m_player, &PlayerController::positionChanged, this, [this](uint64_t ms) { maybeScrobble(ms); });
-}
-
-QString SubsonicPlaybackController::songIdForTrack(const Track& track) const
-{
-    const QUrl url{track.filepath()};
-    return isSubsonicStreamUrl(url) ? QUrlQuery{url}.queryItemValue(u"id"_s) : QString{};
 }
 
 void SubsonicPlaybackController::startScrobble(const Track& track)
@@ -80,7 +70,7 @@ void SubsonicPlaybackController::startScrobble(const Track& track)
         return;
     }
 
-    const QString id = songIdForTrack(track);
+    const QString id = m_currentId;
     if(id.isEmpty()) {
         return;
     }

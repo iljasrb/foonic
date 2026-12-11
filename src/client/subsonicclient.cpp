@@ -6,18 +6,19 @@
 
 #include "subsonicclient.h"
 
-#include <core/network/networkaccessmanager.h>
 #include <core/network/networkutils.h>
 
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QLoggingCategory>
+#include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRandomGenerator>
 #include <QSslError>
 #include <QStringList>
+#include <QTimer>
 
 #include <algorithm>
 
@@ -26,6 +27,12 @@ using namespace Qt::StringLiterals;
 Q_LOGGING_CATEGORY(SUBSONIC, "fy.subsonic")
 
 namespace {
+void addQueryValue(QUrlQuery& query, const QString& key, const QString& value)
+{
+    // QUrlQuery accepts existing %-escapes and leaves '+' alone. These values are plain text.
+    query.addQueryItem(key, QString::fromLatin1(QUrl::toPercentEncoding(value)));
+}
+
 QJsonArray asArray(const QJsonValue& value)
 {
     if(value.isArray()) {
@@ -50,7 +57,7 @@ QString randomSalt()
 } // namespace
 
 namespace Fooyin::Subsonic {
-SubsonicClient::SubsonicClient(std::shared_ptr<NetworkAccessManager> network, SubsonicSettings settings,
+SubsonicClient::SubsonicClient(std::shared_ptr<QNetworkAccessManager> network, SubsonicSettings settings,
                                QObject* parent)
     : QObject{parent}
     , m_network{std::move(network)}
@@ -83,7 +90,7 @@ void SubsonicClient::getArtists(ArrayCallback callback)
 void SubsonicClient::getArtist(const QString& id, ObjectCallback callback)
 {
     QUrlQuery query;
-    query.addQueryItem(u"id"_s, id);
+    addQueryValue(query, u"id"_s, id);
     get(u"getArtist"_s, query,
         [callback = std::move(callback)](const QJsonObject& response, const QString& error) {
             callback(response.value(u"artist"_s).toObject(), error);
@@ -93,7 +100,7 @@ void SubsonicClient::getArtist(const QString& id, ObjectCallback callback)
 void SubsonicClient::getAlbum(const QString& id, ObjectCallback callback)
 {
     QUrlQuery query;
-    query.addQueryItem(u"id"_s, id);
+    addQueryValue(query, u"id"_s, id);
     get(u"getAlbum"_s, query,
         [callback = std::move(callback)](const QJsonObject& response, const QString& error) {
             callback(response.value(u"album"_s).toObject(), error);
@@ -110,7 +117,7 @@ void SubsonicClient::getPlaylists(ArrayCallback callback)
 void SubsonicClient::getPlaylist(const QString& id, ObjectCallback callback)
 {
     QUrlQuery query;
-    query.addQueryItem(u"id"_s, id);
+    addQueryValue(query, u"id"_s, id);
     get(u"getPlaylist"_s, query,
         [callback = std::move(callback)](const QJsonObject& response, const QString& error) {
             callback(response.value(u"playlist"_s).toObject(), error);
@@ -139,7 +146,7 @@ void SubsonicClient::scrobble(const QString& id, bool submission)
     }
 
     QUrlQuery query;
-    query.addQueryItem(u"id"_s, id);
+    addQueryValue(query, u"id"_s, id);
     query.addQueryItem(u"submission"_s, submission ? u"true"_s : u"false"_s);
     if(submission) {
         query.addQueryItem(u"time"_s, QString::number(QDateTime::currentMSecsSinceEpoch()));
@@ -155,7 +162,7 @@ void SubsonicClient::star(const QString& id, bool star)
         return;
     }
     QUrlQuery query;
-    query.addQueryItem(u"id"_s, id);
+    addQueryValue(query, u"id"_s, id);
     get(star ? u"star"_s : u"unstar"_s, query, [](const QJsonObject&, const QString&) {});
 }
 
@@ -173,7 +180,7 @@ void SubsonicClient::getStarred(ArrayCallback callback)
 void SubsonicClient::getAlbumList2(const QString& type, ArrayCallback callback, int size, int offset)
 {
     QUrlQuery query;
-    query.addQueryItem(u"type"_s, type);
+    addQueryValue(query, u"type"_s, type);
     query.addQueryItem(u"size"_s, QString::number(std::max(1, size)));
     if(offset > 0) {
         query.addQueryItem(u"offset"_s, QString::number(offset));
@@ -203,9 +210,9 @@ void SubsonicClient::createPlaylist(const QString& name, const QStringList& song
         return;
     }
     QUrlQuery query;
-    query.addQueryItem(u"name"_s, name);
+    addQueryValue(query, u"name"_s, name);
     for(const QString& id : songIds) {
-        query.addQueryItem(u"songId"_s, id);
+        addQueryValue(query, u"songId"_s, id);
     }
     get(u"createPlaylist"_s, query, [callback = std::move(callback)](const QJsonObject&, const QString& error) {
         callback(error.isEmpty(), error);
@@ -216,8 +223,8 @@ void SubsonicClient::renamePlaylist(const QString& id, const QString& name,
                                     ResultCallback callback)
 {
     QUrlQuery query;
-    query.addQueryItem(u"playlistId"_s, id);
-    query.addQueryItem(u"name"_s, name);
+    addQueryValue(query, u"playlistId"_s, id);
+    addQueryValue(query, u"name"_s, name);
     get(u"updatePlaylist"_s, query, [callback = std::move(callback)](const QJsonObject&, const QString& error) {
         callback(error.isEmpty(), error);
     });
@@ -227,9 +234,9 @@ void SubsonicClient::addToPlaylist(const QString& id, const QStringList& songIds
                                    ResultCallback callback)
 {
     QUrlQuery query;
-    query.addQueryItem(u"playlistId"_s, id);
+    addQueryValue(query, u"playlistId"_s, id);
     for(const QString& songId : songIds) {
-        query.addQueryItem(u"songIdToAdd"_s, songId);
+        addQueryValue(query, u"songIdToAdd"_s, songId);
     }
     get(u"updatePlaylist"_s, query, [callback = std::move(callback)](const QJsonObject&, const QString& error) {
         callback(error.isEmpty(), error);
@@ -248,7 +255,7 @@ void SubsonicClient::removeFromPlaylist(const QString& id, QList<int> indexes,
     std::sort(indexes.begin(), indexes.end(), std::greater<>());
 
     QUrlQuery query;
-    query.addQueryItem(u"playlistId"_s, id);
+    addQueryValue(query, u"playlistId"_s, id);
     for(const int index : indexes) {
         query.addQueryItem(u"songIndexToRemove"_s, QString::number(index));
     }
@@ -260,7 +267,7 @@ void SubsonicClient::removeFromPlaylist(const QString& id, QList<int> indexes,
 void SubsonicClient::deletePlaylist(const QString& id, ResultCallback callback)
 {
     QUrlQuery query;
-    query.addQueryItem(u"id"_s, id);
+    addQueryValue(query, u"id"_s, id);
     get(u"deletePlaylist"_s, query, [callback = std::move(callback)](const QJsonObject&, const QString& error) {
         callback(error.isEmpty(), error);
     });
@@ -271,7 +278,7 @@ void SubsonicClient::search(const QString& query, int artistCount, int albumCoun
 {
     const auto makeQuery = [query, artistCount, albumCount, songCount] {
         QUrlQuery q;
-        q.addQueryItem(u"query"_s, query);
+        addQueryValue(q, u"query"_s, query);
         q.addQueryItem(u"artistCount"_s, QString::number(artistCount));
         q.addQueryItem(u"albumCount"_s, QString::number(albumCount));
         q.addQueryItem(u"songCount"_s, QString::number(songCount));
@@ -296,7 +303,7 @@ void SubsonicClient::search(const QString& query, int artistCount, int albumCoun
 QUrl SubsonicClient::streamUrl(const QString& id) const
 {
     QUrlQuery query;
-    query.addQueryItem(u"id"_s, id);
+    addQueryValue(query, u"id"_s, id);
 
     if(m_settings.format.isEmpty() || m_settings.format == "raw"_L1) {
         // Direct play of the original file; also avoids the transcoding path entirely.
@@ -304,7 +311,7 @@ QUrl SubsonicClient::streamUrl(const QString& id) const
         query.addQueryItem(u"maxBitRate"_s, u"0"_s);
     }
     else {
-        query.addQueryItem(u"format"_s, m_settings.format);
+        addQueryValue(query, u"format"_s, m_settings.format);
         if(m_settings.maxBitRate > 0) {
             query.addQueryItem(u"maxBitRate"_s, QString::number(m_settings.maxBitRate));
         }
@@ -315,12 +322,22 @@ QUrl SubsonicClient::streamUrl(const QString& id) const
     return buildUrl(u"stream"_s, query);
 }
 
-QUrl SubsonicClient::coverArtUrl(const QString& id, int size) const
+QNetworkReply* SubsonicClient::getCoverArt(const QString& id, int size) const
 {
     QUrlQuery query;
-    query.addQueryItem(u"id"_s, id);
-    query.addQueryItem(u"size"_s, QString::number(size));
-    return buildUrl(u"getCoverArt"_s, query);
+    addQueryValue(query, u"id"_s, id);
+    if(size > 0) {
+        query.addQueryItem(u"size"_s, QString::number(size));
+    }
+    auto request = makeNetworkRequest(buildUrl(u"getCoverArt"_s, query), NetworkRequestOption::AcceptAny);
+    request.setAttribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute, true);
+    auto* reply = m_network->get(request);
+    if(m_settings.ignoreSslErrors) {
+        connect(reply, &QNetworkReply::sslErrors, reply,
+                [reply](const QList<QSslError>&) { reply->ignoreSslErrors(); });
+    }
+    QTimer::singleShot(10000, reply, &QNetworkReply::abort);
+    return reply;
 }
 
 void SubsonicClient::get(const QString& method, const QUrlQuery& query, ResponseCallback callback)
@@ -385,15 +402,15 @@ QUrl SubsonicClient::buildUrl(const QString& method, QUrlQuery query) const
     url.setPath(path + u"/rest/"_s + method);
 
     if(m_settings.authMode == u"apiKey"_s) {
-        query.addQueryItem(u"apiKey"_s, m_settings.apiKey);
+        addQueryValue(query, u"apiKey"_s, m_settings.apiKey);
     }
     else if(m_settings.authMode == u"password"_s) {
-        query.addQueryItem(u"u"_s, m_settings.username);
-        query.addQueryItem(u"p"_s, m_settings.password);
+        addQueryValue(query, u"u"_s, m_settings.username);
+        addQueryValue(query, u"p"_s, m_settings.password);
     }
     else {
         const QString salt = randomSalt();
-        query.addQueryItem(u"u"_s, m_settings.username);
+        addQueryValue(query, u"u"_s, m_settings.username);
         query.addQueryItem(u"s"_s, salt);
         query.addQueryItem(u"t"_s, QString::fromLatin1(QCryptographicHash::hash((m_settings.password + salt).toUtf8(),
                                                                                QCryptographicHash::Md5)
@@ -403,7 +420,7 @@ QUrl SubsonicClient::buildUrl(const QString& method, QUrlQuery query) const
     query.addQueryItem(u"c"_s, u"fooyin-subsonic"_s);
     query.addQueryItem(u"f"_s, u"json"_s);
     if(!m_settings.musicFolderId.isEmpty()) {
-        query.addQueryItem(u"musicFolderId"_s, m_settings.musicFolderId);
+        addQueryValue(query, u"musicFolderId"_s, m_settings.musicFolderId);
     }
     url.setQuery(query);
 

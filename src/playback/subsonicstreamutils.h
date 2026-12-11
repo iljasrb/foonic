@@ -11,17 +11,18 @@
 #include <QUrlQuery>
 
 namespace Fooyin::Subsonic {
-//! True for a http(s) URL pointing at the Subsonic `stream` endpoint with an id, or for the
-//! plugin's own foonic:// track path with the same endpoint shape (see streamTrackPath).
-inline bool isSubsonicStreamUrl(const QUrl& url)
+//! Song ID from a legacy HTTP(S) stream URL or the plugin's virtual track path.
+inline QString streamSongId(const QUrl& url)
 {
     const QString scheme = url.scheme();
     if(scheme != QStringLiteral("http") && scheme != QStringLiteral("https")
        && scheme != QStringLiteral("foonic")) {
-        return false;
+        return {};
     }
-    return url.path().endsWith(QStringLiteral("/rest/stream"), Qt::CaseInsensitive)
-        && !QUrlQuery{url}.queryItemValue(QStringLiteral("id")).isEmpty();
+    if(!url.path().endsWith(QStringLiteral("/rest/stream"), Qt::CaseInsensitive)) {
+        return {};
+    }
+    return QUrlQuery{url}.queryItemValue(QStringLiteral("id"), QUrl::FullyDecoded);
 }
 
 //! Track filepath for tracks created by the browser. The foonic scheme makes fooyin treat the

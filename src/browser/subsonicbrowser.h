@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QHash>
+#include <QPersistentModelIndex>
 #include <QPoint>
 #include <QSet>
 #include <QStringList>
@@ -23,7 +24,6 @@
 #include <set>
 #include <vector>
 
-class QLabel;
 class QLineEdit;
 class QTimer;
 class QToolButton;
@@ -31,6 +31,7 @@ class QTreeWidget;
 class QTreeWidgetItem;
 
 namespace Fooyin {
+class ElidedLabel;
 class NetworkAccessManager;
 class PlaylistInteractor;
 class SettingsManager;
@@ -121,7 +122,7 @@ private:
     void cancelDragFetch();
     void showContextMenu(const QPoint& pos);
     void showHeaderMenu(const QPoint& pos);
-    void showDiscoveryMenu(const QPoint& pos);
+    void discoverSongs(bool starred);
     void showDiscoverySongs(const QString& title, const QJsonArray& songs);
     void showServerAlbumList(const QString& type, int offset = 0);
     void createServerPlaylist(const QStringList& songIds);
@@ -146,8 +147,6 @@ private:
     void clearFilter();
     void updateDownloadedColumn();
     void applyCover(QTreeWidgetItem* item, const QString& coverArtId);
-    void requestCover(const QString& coverArtId);
-    void applyCoverToTree(const QString& coverArtId);
     void applyFilter();
     void clearTree();
     void rebuildArtistTree();
@@ -163,15 +162,14 @@ private:
     QTreeWidgetItem* createSongItem(QTreeWidgetItem* parent, const QJsonObject& song);
     void setStatus(const QString& text);
 
-    std::shared_ptr<NetworkAccessManager> m_network;
     PlaylistInteractor* m_interactor;
     SubsonicLibraryDownloader* m_libraryDownloads;
     SettingsManager* m_settings;
     SubsonicClient* m_client;
-    QLabel* m_status;
+    ElidedLabel* m_status;
     QTreeWidget* m_tree;
     QLineEdit* m_filter{nullptr};
-    QToolButton* m_filterOptions{nullptr};
+    QToolButton* m_setupButton{nullptr};
     QTimer* m_filterTimer{nullptr};
     QString m_filterText;
     bool m_searchArtists{true};
@@ -188,12 +186,14 @@ private:
     int m_albumListLoaded{0};
     bool m_albumListLoading{false};
     QTreeWidgetItem* m_playlistsHeader{nullptr};
+    QTreeWidgetItem* m_discoveryHeader{nullptr};
     std::map<QTreeWidgetItem*, std::vector<std::function<void()>>> m_pendingLoads;
     std::set<QTreeWidgetItem*> m_loading;
     mutable QHash<QString, QString> m_downloadedCache; // song id -> Downloaded column text
     QList<QPair<QAction*, bool*>> m_scopeActions;      // search-scope actions and the flag they toggle
     QList<QAction*> m_matchActions;
-    QSet<QString> m_coverRequests;
+    QString m_coverDirectory;
+    QHash<QString, QList<QPersistentModelIndex>> m_coverRequests;
     QList<QJsonObject> m_artists;
     QList<QJsonObject> m_playlists;
     QHash<QString, QJsonArray> m_playlistEntries;
@@ -203,6 +203,7 @@ private:
     int m_playlistScanTotal{0};
     int m_playlistScanDone{0};
     QJsonObject m_searchResult;
+    QSet<QString> m_searchSongIds;
     bool m_searchResultReady{false};
     QHash<QString, QJsonArray> m_albumsByArtist;
     QHash<QString, QJsonArray> m_songsByAlbum;

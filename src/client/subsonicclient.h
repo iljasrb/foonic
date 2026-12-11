@@ -18,9 +18,10 @@
 #include <functional>
 #include <memory>
 
-namespace Fooyin {
-class NetworkAccessManager;
+class QNetworkAccessManager;
+class QNetworkReply;
 
+namespace Fooyin {
 namespace Subsonic {
 class SubsonicClient : public QObject
 {
@@ -32,7 +33,7 @@ public:
     using SearchCallback = std::function<void(const QJsonObject& searchResult, const QString& error)>;
     using ResultCallback = std::function<void(bool ok, const QString& error)>;
 
-    SubsonicClient(std::shared_ptr<NetworkAccessManager> network, SubsonicSettings settings,
+    SubsonicClient(std::shared_ptr<QNetworkAccessManager> network, SubsonicSettings settings,
                    QObject* parent = nullptr);
 
     void setSettings(const SubsonicSettings& settings);
@@ -68,7 +69,7 @@ public:
     void deletePlaylist(const QString& id, ResultCallback callback);
 
     [[nodiscard]] QUrl streamUrl(const QString& id) const;
-    [[nodiscard]] QUrl coverArtUrl(const QString& id, int size = 300) const;
+    [[nodiscard]] QNetworkReply* getCoverArt(const QString& id, int size) const;
 
 private:
     using ResponseCallback = std::function<void(const QJsonObject& response, const QString& error)>;
@@ -76,7 +77,7 @@ private:
     void get(const QString& method, const QUrlQuery& query, ResponseCallback callback);
     [[nodiscard]] QUrl buildUrl(const QString& method, QUrlQuery query) const;
 
-    std::shared_ptr<NetworkAccessManager> m_network;
+    std::shared_ptr<QNetworkAccessManager> m_network;
     SubsonicSettings m_settings;
 };
 } // namespace Subsonic

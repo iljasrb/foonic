@@ -20,11 +20,15 @@ using namespace Fooyin::Subsonic;
 
 int main()
 {
-    assert(isSubsonicStreamUrl(QUrl{QStringLiteral("https://music.example/rest/stream?id=42")}));
-    assert(isSubsonicStreamUrl(QUrl{QStringLiteral("http://host/sub/rest/stream?a=b&id=42&format=raw")}));
-    assert(!isSubsonicStreamUrl(QUrl{QStringLiteral("https://music.example/rest/stream")}));
-    assert(!isSubsonicStreamUrl(QUrl{QStringLiteral("https://music.example/rest/getCoverArt?id=42")}));
-    assert(!isSubsonicStreamUrl(QUrl{QStringLiteral("file:///music/track.flac")}));
+    assert(streamSongId(QUrl{QStringLiteral("https://music.example/rest/stream?id=42")}) == QStringLiteral("42"));
+    assert(streamSongId(QUrl{QStringLiteral("http://host/sub/rest/stream?a=b&id=42&format=raw")}) == QStringLiteral("42"));
+    assert(streamSongId(QUrl{QStringLiteral("https://music.example/rest/stream")}).isEmpty());
+    assert(streamSongId(QUrl{QStringLiteral("https://music.example/rest/getCoverArt?id=42")}).isEmpty());
+    assert(streamSongId(QUrl{QStringLiteral("file:///music/track.flac")}).isEmpty());
+
+    const QString opaqueId = QStringLiteral("folder/track+mix&take%2F#1");
+    const QUrl schemePath{streamTrackPath(opaqueId)};
+    assert(streamSongId(schemePath) == opaqueId);
 
     const ContentRange full = parseContentRange(QByteArrayLiteral("bytes 0-999/1000"));
     assert(full.start == 0);

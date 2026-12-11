@@ -383,10 +383,8 @@ void SubsonicLibraryDownloader::embedCover()
     }
 
     m_client->setSettings(loadSubsonicSettings(m_settings));
-    QNetworkReply* reply = m_network->get(QNetworkRequest{m_client->coverArtUrl(coverArt, CoverSize)});
+    QNetworkReply* reply = m_client->getCoverArt(coverArt, CoverSize);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
-        reply->deleteLater();
-
         if(!m_cancel && reply->error() == QNetworkReply::NoError) {
             const QByteArray data = reply->readAll();
             if(!data.isEmpty()) {

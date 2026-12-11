@@ -48,7 +48,6 @@ private:
     void loadMusicFolders();
     void browseLibraryDir();
     void updateBitRateState();
-    void setTestStatus(const QString& text, const QString& color = {});
 
     std::shared_ptr<NetworkAccessManager> m_network;
     SettingsManager* m_settings;
@@ -59,6 +58,7 @@ private:
     QCheckBox* m_ignoreSsl;
     QComboBox* m_musicFolder;
     QPushButton* m_refreshFolders;
+    QPushButton* m_testButton;
     QLabel* m_testResult;
     QComboBox* m_format;
     QSpinBox* m_maxBitRate;
@@ -81,6 +81,7 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
     , m_ignoreSsl{new QCheckBox{tr("Ignore SSL certificate errors"), this}}
     , m_musicFolder{new QComboBox{this}}
     , m_refreshFolders{new QPushButton{tr("Refresh"), this}}
+    , m_testButton{new QPushButton{tr("Test Connection"), this}}
     , m_testResult{new QLabel{this}}
     , m_format{new QComboBox{this}}
     , m_maxBitRate{new QSpinBox{this}}
@@ -93,10 +94,11 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
 {
     m_server->setPlaceholderText(u"https://music.example.com"_s);
     m_password->setEchoMode(QLineEdit::Password);
+    m_apiKey->setEchoMode(QLineEdit::Password);
+    m_testResult->setTextFormat(Qt::PlainText);
+    m_testResult->setWordWrap(true);
     m_ignoreSsl->setToolTip(
         tr("Accept self-signed or invalid TLS certificates. Only enable this for a server you trust."));
-
-    auto* testButton = new QPushButton{tr("Test Connection"), this};
 
     m_musicFolder->setToolTip(tr("Limit browsing and searching to one server music folder."));
     m_refreshFolders->setToolTip(tr("Reload the music folder list from the server."));
@@ -110,21 +112,25 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
     m_authMode->addItem(tr("API key"), u"apiKey"_s);
     m_apiKey->setPlaceholderText(tr("Server API key"));
     connectionForm->addRow(tr("Server URL"), m_server);
+    connectionForm->addRow(tr("Authentication"), m_authMode);
     connectionForm->addRow(tr("Username"), m_username);
     connectionForm->addRow(tr("Password"), m_password);
-    connectionForm->addRow(tr("Authentication"), m_authMode);
     connectionForm->addRow(tr("API key"), m_apiKey);
     connectionForm->addRow({}, m_ignoreSsl);
-    connectionForm->addRow(tr("Music folder"), folderRow);
-    connectionForm->addRow(tr("Cover art size"), m_coverArtSize);
 
     auto* testRow = new QHBoxLayout;
-    testRow->addWidget(testButton);
+    testRow->addWidget(m_testButton);
     testRow->addWidget(m_testResult, 1);
     connectionForm->addRow(testRow);
 
     auto* connectionGroup = new QGroupBox{tr("Connection"), this};
     connectionGroup->setLayout(connectionForm);
+
+    auto* browsingForm = new QFormLayout;
+    browsingForm->addRow(tr("Music folder"), folderRow);
+    browsingForm->addRow(tr("Cover art size"), m_coverArtSize);
+    auto* browsingGroup = new QGroupBox{tr("Browsing"), this};
+    browsingGroup->setLayout(browsingForm);
 
     m_format->addItem(tr("Original (no transcoding)"), u"raw"_s);
     m_format->addItem(tr("MP3"), u"mp3"_s);
@@ -141,10 +147,11 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
     m_sessionCache->setSuffix(u" MB"_s);
     m_sessionCache->setToolTip(tr("Disk cache for Subsonic playback during this session. A larger cache keeps "
                                   "more played tracks available for instant replay. Files are removed when fooyin exits."));
-    m_coverArtSize->setRange(64, 2000);
+    m_coverArtSize->setRange(0, 2000);
     m_coverArtSize->setSingleStep(64);
     m_coverArtSize->setSuffix(u" px"_s);
-    m_coverArtSize->setToolTip(tr("Cover art size requested from the server. Larger means sharper but heavier."));
+    m_coverArtSize->setSpecialValueText(tr("Original"));
+    m_coverArtSize->setToolTip(tr("Playback cover size to request from the server. Original uses the server's full image."));
     auto* playbackForm = new QFormLayout;
     playbackForm->addRow(tr("Stream format"), m_format);
     playbackForm->addRow(tr("Max bitrate"), m_maxBitRate);
@@ -172,19 +179,20 @@ SubsonicSettingsPageWidget::SubsonicSettingsPageWidget(std::shared_ptr<NetworkAc
 
     auto* layout = new QVBoxLayout{this};
     layout->addWidget(connectionGroup);
+    layout->addWidget(browsingGroup);
     layout->addWidget(playbackGroup);
     layout->addWidget(libraryGroup);
     layout->addStretch();
 
-    connect(testButton, &QPushButton::clicked, this, &SubsonicSettingsPageWidget::testConnection);
+    connect(m_testButton, &QPushButton::clicked, this, &SubsonicSettingsPageWidget::testConnection);
     connect(m_refreshFolders, &QPushButton::clicked, this, &SubsonicSettingsPageWidget::loadMusicFolders);
     connect(libraryBrowse, &QPushButton::clicked, this, &SubsonicSettingsPageWidget::browseLibraryDir);
     connect(m_format, &QComboBox::currentIndexChanged, this, &SubsonicSettingsPageWidget::updateBitRateState);
-    auto updateAuthState = [this] {
+    auto updateAuthState = [this, connectionForm] {
         const bool apiKey = m_authMode->currentData().toString() == u"apiKey"_s;
-        m_username->setEnabled(!apiKey);
-        m_password->setEnabled(!apiKey);
-        m_apiKey->setEnabled(apiKey);
+        connectionForm->setRowVisible(m_username, !apiKey);
+        connectionForm->setRowVisible(m_password, !apiKey);
+        connectionForm->setRowVisible(m_apiKey, apiKey);
     };
     connect(m_authMode, &QComboBox::currentIndexChanged, this, updateAuthState);
 
@@ -201,7 +209,6 @@ SubsonicSettings SubsonicSettingsPageWidget::uiSettings() const
     settings.authMode        = m_authMode->currentData().toString();
     settings.apiKey          = m_apiKey->text().trimmed();
     settings.ignoreSslErrors = m_ignoreSsl->isChecked();
-    settings.musicFolderId   = m_musicFolder->currentData().toString();
     return settings;
 }
 
@@ -236,7 +243,7 @@ void SubsonicSettingsPageWidget::load(const SubsonicSettings& settings)
     m_sessionCache->setValue(settings.sessionCacheMb);
     m_coverArtSize->setValue(settings.coverArtSize);
     m_scrobble->setChecked(settings.scrobblePlays);
-    setTestStatus({});
+    m_testResult->clear();
     updateBitRateState();
 
     if(settings.isValid()) {
@@ -250,6 +257,7 @@ void SubsonicSettingsPageWidget::load(const SubsonicSettings& settings)
 void SubsonicSettingsPageWidget::apply()
 {
     SubsonicSettings settings = uiSettings();
+    settings.musicFolderId = m_musicFolder->currentData().toString();
     settings.format       = m_format->currentData().toString();
     settings.maxBitRate   = (settings.format == "raw"_L1) ? 0 : m_maxBitRate->value();
     settings.libraryDir   = m_libraryDir->text().trimmed();
@@ -272,26 +280,27 @@ void SubsonicSettingsPageWidget::reset()
     load(defaults);
 }
 
-void SubsonicSettingsPageWidget::setTestStatus(const QString& text, const QString& color)
-{
-    m_testResult->setText(text);
-    m_testResult->setStyleSheet(color.isEmpty() ? QString{} : u"color: %1;"_s.arg(color));
-}
-
 void SubsonicSettingsPageWidget::testConnection()
 {
     const SubsonicSettings settings = uiSettings();
     if(!settings.isValid()) {
-        setTestStatus(tr("Enter a server and username first."), u"#ef5350"_s);
+        m_testResult->setText(settings.authMode == u"apiKey"_s ? tr("Enter the server URL and API key.")
+                                                             : tr("Enter the server URL and username."));
         return;
     }
 
-    setTestStatus(tr("Connecting..."));
+    m_testButton->setEnabled(false);
+    m_testResult->setText(tr("Connecting…"));
     auto* client = new SubsonicClient{m_network, settings, this};
-    client->ping([this, client](const QJsonObject& response, const QString& error) {
+    client->ping([this, client, settings](const QJsonObject& response, const QString& error) {
         client->deleteLater();
+        m_testButton->setEnabled(true);
+        if(uiSettings() != settings) {
+            m_testResult->clear();
+            return;
+        }
         if(!error.isEmpty()) {
-            setTestStatus(tr("Failed: %1").arg(error), u"#ef5350"_s);
+            m_testResult->setText(tr("Connection failed. %1").arg(error));
             return;
         }
 
@@ -302,11 +311,11 @@ void SubsonicSettingsPageWidget::testConnection()
         if(const QString version = response.value(u"serverVersion"_s).toString(); !version.isEmpty()) {
             bits.push_back(version);
         }
-        QString text = tr("Connection OK");
+        QString text = tr("Connected");
         if(!bits.isEmpty()) {
             text += u" — "_s + bits.join(u' ');
         }
-        setTestStatus(text, u"#4caf50"_s);
+        m_testResult->setText(text);
         loadMusicFolders();
     });
 }
@@ -320,14 +329,14 @@ void SubsonicSettingsPageWidget::loadMusicFolders()
 
     m_refreshFolders->setEnabled(false);
     auto* client           = new SubsonicClient{m_network, settings, this};
-    const QString selected = m_musicFolder->currentData().toString();
-    client->getMusicFolders([this, client, selected](const QJsonArray& folders, const QString& error) {
+    client->getMusicFolders([this, client, settings](const QJsonArray& folders, const QString& error) {
         client->deleteLater();
         m_refreshFolders->setEnabled(true);
-        if(!error.isEmpty()) {
+        if(!error.isEmpty() || uiSettings() != settings) {
             return;
         }
 
+        const QString selected = m_musicFolder->currentData().toString();
         m_musicFolder->clear();
         m_musicFolder->addItem(tr("All folders"), QString{});
         for(const QJsonValue& value : folders) {

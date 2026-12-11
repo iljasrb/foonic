@@ -7,12 +7,7 @@
 #include "subsonicdialog.h"
 
 #include "subsonicbrowser.h"
-#include "subsonicsettings.h"
-
-#include <QTimer>
 #include <QVBoxLayout>
-
-using namespace Qt::StringLiterals;
 
 namespace Fooyin::Subsonic {
 SubsonicDialog::SubsonicDialog(std::shared_ptr<NetworkAccessManager> network, PlaylistInteractor* interactor,
@@ -24,14 +19,8 @@ SubsonicDialog::SubsonicDialog(std::shared_ptr<NetworkAccessManager> network, Pl
     setWindowTitle(tr("Foonic Browser"));
 
     auto* layout = new QVBoxLayout{this};
-    layout->setContentsMargins(9, 9, 9, 9);
-    layout->setSpacing(6);
     layout->addWidget(m_browser);
 
     resize(900, 600);
-
-    if(!loadSubsonicSettings(settings).isValid()) {
-        QTimer::singleShot(0, this, [this] { m_browser->openSettings(); });
-    }
 }
 } // namespace Fooyin::Subsonic

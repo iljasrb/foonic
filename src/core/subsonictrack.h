@@ -12,8 +12,10 @@
 #include <QString>
 
 namespace Fooyin::Subsonic {
+constexpr auto CoverIdTag = "FOONIC_COVER_ID";
+
 /*! Builds a fooyin Track from a Subsonic song object and the filepath/URL to play it from. */
-inline Track trackFromSong(const QJsonObject& song, const QString& filepath, const QString& coverUrl = {})
+inline Track trackFromSong(const QJsonObject& song, const QString& filepath)
 {
     Track track{filepath};
 
@@ -67,10 +69,6 @@ inline Track trackFromSong(const QJsonObject& song, const QString& filepath, con
     const QString codec = song.value(QStringLiteral("suffix")).toString();
     if(!codec.isEmpty()) {
         track.setCodec(codec.toUpper());
-    }
-
-    if(!coverUrl.isEmpty()) {
-        track.replaceExtraTag(QStringLiteral("COVERART"), coverUrl);
     }
 
     track.setMetadataWasRead(true);

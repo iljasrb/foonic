@@ -240,6 +240,17 @@ void testSessionDirectory(const QString& baseDir)
     }
     check(!QDir{directory}.exists(), "session directory is removed with the cache");
 }
+
+void testStreamRepresentations(const QString& baseDir)
+{
+    Fooyin::Subsonic::SessionCache cache{baseDir, 1024};
+    const QString song = QStringLiteral("song");
+    const auto original = cache.entry(song, QStringLiteral("original"));
+    const auto transcode = cache.entry(song, QStringLiteral("transcode"));
+
+    check(cache.entry(song, QStringLiteral("original")) == original, "readers share the same representation");
+    check(original->path() != transcode->path(), "different representations keep separate files");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -260,6 +271,7 @@ int main(int argc, char** argv)
     testEstimatedTotal(root.path());
     testEviction(root.path());
     testSessionDirectory(root.path());
+    testStreamRepresentations(root.path());
 
     if(failures == 0) {
         std::cout << "subsonic_streamcache: all checks passed\n";

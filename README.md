@@ -19,6 +19,10 @@ Subsonic-compatible server (Navidrome, Gonic, Airsonic, ...).
 ## Use
 
 - Browse artists, albums, playlists and search results; double-click a song to play it.
+- Use **View** in the browser to find discovery lists, sort options and search options. Right-click
+  the column header to show more track details.
+- Albums opened from search show every track. Tracks outside the song results are dimmed and
+  remain selectable.
 - Drag tracks onto a fooyin playlist, or use the context menu to Play, Play Next, Add to Queue,
   Download to Library, star/unstar, or add to a server playlist.
 - The **Foonic Browser** layout widget can be embedded under **Internet**.
@@ -29,7 +33,8 @@ Subsonic-compatible server (Navidrome, Gonic, Airsonic, ...).
 
 Settings are under **Settings → Foonic**:
 
-- **Server**: URL, username/password or API key, SSL handling, music folder and cover-art size.
+- **Connection**: server URL, username/password or API key, and SSL handling.
+- **Browsing**: music folder and playback cover-art size (server original by default).
 - **Stream format / max bitrate**: play the original file (default) or transcode.
 - **Session cache**: disk space used for the current fooyin session. Each track's download is
   cached in one shared file, reused by priming and playback. The cache is deleted when fooyin
@@ -39,8 +44,8 @@ Settings are under **Settings → Foonic**:
 ## Notes
 
 - The password or API key is stored in fooyin's settings file in plain text.
-- Subsonic stream URLs contain authentication parameters and are stored in fooyin playlists.
-  Protect fooyin's playlist database like its settings file.
+- New streams are saved in playlists as `foonic://` paths and resolve through the configured
+  server. Older playlists may still contain authenticated stream and cover URLs.
 - Debug logs: `QT_LOGGING_RULES="fy.subsonic.debug=true"`.
 
 ## Build

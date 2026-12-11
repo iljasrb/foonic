@@ -469,22 +469,23 @@ public:
         return m_dir;
     }
 
-    //! Returns the entry for @p songId, creating an empty one if needed.
-    [[nodiscard]] std::shared_ptr<CacheEntry> entry(const QString& songId)
+    //! Returns the entry for this stream representation, creating an empty one if needed.
+    [[nodiscard]] std::shared_ptr<CacheEntry> entry(const QString& songId, const QString& streamKey = {})
     {
         if(songId.isEmpty()) {
             return {};
         }
 
+        const QString& key = streamKey.isEmpty() ? songId : streamKey;
         const std::scoped_lock lock{m_mutex};
-        if(const auto it = m_entries.constFind(songId); it != m_entries.constEnd()) {
+        if(const auto it = m_entries.constFind(key); it != m_entries.constEnd()) {
             it.value()->touch();
             return it.value();
         }
 
-        const QString path = m_dir + u'/' + streamCacheKey(songId) + QStringLiteral(".cache");
+        const QString path = m_dir + u'/' + streamCacheKey(key) + QStringLiteral(".cache");
         auto cacheEntry    = std::make_shared<CacheEntry>(songId, path);
-        m_entries.insert(songId, cacheEntry);
+        m_entries.insert(key, cacheEntry);
         return cacheEntry;
     }
 
@@ -527,19 +528,6 @@ public:
         return m_limitBytes;
     }
 
-    //! Removes an entry when nothing else is using it. Returns true when the entry was removed.
-    bool discard(const QString& songId)
-    {
-        const std::scoped_lock lock{m_mutex};
-        const auto it = m_entries.find(songId);
-        if(it == m_entries.end() || it.value().use_count() > 1 || m_pinned.contains(songId)) {
-            return false;
-        }
-        it.value()->removeFile();
-        m_entries.erase(it);
-        return true;
-    }
-
     void evict()
     {
         const std::scoped_lock lock{m_mutex};
@@ -560,7 +548,7 @@ public:
             qint64 candidateUsed{cacheMonotonicMs()};
             for(auto it = m_entries.constBegin(); it != m_entries.constEnd(); ++it) {
                 auto& entry = it.value();
-                if(m_pinned.contains(it.key()) || entry.use_count() > 1) {
+                if(m_pinned.contains(entry->songId()) || entry.use_count() > 1) {
                     continue;
                 }
                 const qint64 used = entry->lastUsedMs();

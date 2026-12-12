@@ -16,13 +16,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Fedora 45 ships the newest packaged fooyin / distro Qt.
-        fedora: [45]
+        # The release asset comes from the oldest supported baseline: Fedora 44
+        # (fooyin 0.14.1 headers, Qt 6.11). The plugin/2 ABI loads in fooyin 0.16
+        # (native Fedora 45 and the Flatpak, whose KDE 6.11 runtime is the
+        # binding ceiling). Building against newest-packaged fooyin/Qt/GCC
+        # instead (issue #4) silently breaks older installs with
+        # "version `GLIBCXX_...' not found" / "version `Qt_6...' not found";
+        # the ABI check below fails the build if that ever creeps back.
+        fedora: [44, 45]
     container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
     steps:
       - name: Install build dependencies
         run: |
-          dnf install -y cmake ninja-build gcc-c++ git ca-certificates \
+          # gcc15-c++ (not the distro-default newer GCC) keeps libstdc++ symbol
+          # versions at the Flatpak-runtime baseline; the ABI check below enforces it.
+          dnf install -y cmake ninja-build gcc15-c++ binutils git ca-certificates \
             qt6-qtbase-devel qt6-qtsvg-devel fooyin-devel
 
       - uses: actions/checkout@v4
@@ -40,10 +48,15 @@ jobs:
           echo "plugin=$plugin_version" >> "$GITHUB_OUTPUT"
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOONIC_BUILD_TESTS=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOONIC_BUILD_TESTS=ON -DCMAKE_CXX_COMPILER=g++-15
 
       - name: Build
         run: cmake --build build
+
+      - name: Check plugin ABI baseline
+        # Fail if the artifact needs GLIBCXX/CXXABI/Qt/GLIBC versions (or libraries)
+        # newer than the Flatpak KDE 6.11 runtime / older native distros provide.
+        run: bash scripts/check-plugin-abi.sh build/fyplugin_foonic.so
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
@@ -55,8 +68,8 @@ jobs:
           path: build/fyplugin_foonic.so
           if-no-files-found: error
 
-      - name: Attach build to release
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Attach baseline build to release
+        if: startsWith(github.ref, 'refs/tags/') && matrix.fedora == 44
         uses: softprops/action-gh-release@v2
         with:
           prerelease: false

@@ -187,7 +187,9 @@ struct StreamState
     std::stop_token token;
 
     std::mutex mutex;
-    std::condition_variable_any ready;
+    // Not condition_variable_any: its stop-token waits need GLIBCXX_3.4.35, which the Flatpak
+    // KDE 6.11 runtime libstdc++ lacks. readData polls the stop token with timed waits instead.
+    std::condition_variable ready;
 
     // Last seek time (steady clock). Background hole filling stays quiet briefly around seeks so
     // FFmpeg's backward probes can hit the pre-roll instead of cancelling a fill per probe.
@@ -881,11 +883,14 @@ protected:
 
             m_state->waitingPos = pos;
             if(m_state->nonBlocking) {
-                if(!m_state->ready.wait_for(lock, m_state->token, std::chrono::milliseconds{50}, readable)) {
-                    m_state->waitingPos = -1;
-                    if(m_state->token.stop_requested()) {
-                        return -1;
-                    }
+                const bool readableNow = m_state->ready.wait_for(lock, std::chrono::milliseconds{50}, [&] {
+                    return readable() || m_state->token.stop_requested();
+                });
+                m_state->waitingPos = -1;
+                if(m_state->token.stop_requested()) {
+                    return -1;
+                }
+                if(!readableNow) {
                     m_state->readWouldBlock = true;
                     const qint64 now        = m_clock.elapsed();
                     if(now - m_lastWouldBlockLog >= 1000) {
@@ -895,10 +900,13 @@ protected:
                     }
                     return -1;
                 }
-                m_state->waitingPos = -1;
             }
             else {
-                m_state->ready.wait(lock, m_state->token, readable);
+                // Timed wait so a stop request is noticed within 50ms; the outer loop then
+                // re-evaluates whether data became readable in the meantime.
+                m_state->ready.wait_for(lock, std::chrono::milliseconds{50}, [&] {
+                    return readable() || m_state->token.stop_requested();
+                });
                 m_state->waitingPos = -1;
                 if(m_state->token.stop_requested()) {
                     qCDebug(SUBSONIC) << "stream" << m_id << "read aborted by stop token at" << pos;

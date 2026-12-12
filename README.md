@@ -16,6 +16,8 @@ Subsonic-compatible server (Navidrome, Gonic, Airsonic, ...).
 
 3. Restart fooyin and open **View → Foonic Browser**.
 
+Requires fooyin 0.14 or newer with a Qt 6.11+ runtime.
+
 ## Use
 
 - Browse artists, albums, playlists and search results; double-click a song to play it.

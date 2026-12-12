@@ -3,7 +3,7 @@
 A [fooyin](https://github.com/fooyin/fooyin) plugin for browsing and streaming music from a
 Subsonic-compatible server (Navidrome, Gonic, Airsonic, ...).
 
-> As of December 2026, fooyin's creator has given [hints](https://github.com/fooyin/fooyin/issues/96#issuecomment-7600064688) on starting a native subsonic implementation. Until the release of official version with the feature, I'm going to keep maintaining the plugin. Currently the code of network streams in fooyin is not written to work with tracks, only radio streams, so plugin does a lot of heavy lifting and nasty tricks.
+> As of December 2026, fooyin's creator has given [hints](https://github.com/fooyin/fooyin/issues/96#issuecomment-7600064688) on starting a native subsonic implementation. Until the release of official version with the feature, I'm going to keep maintaining the plugin.
 
 ## Install
 

@@ -16,14 +16,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The release asset comes from the oldest supported baseline: Fedora 44
-        # (fooyin 0.14.1 headers, Qt 6.11). The plugin/2 ABI loads in fooyin 0.16
-        # (native Fedora 45 and the Flatpak, whose KDE 6.11 runtime is the
-        # binding ceiling). Building against newest-packaged fooyin/Qt/GCC
-        # instead (issue #4) silently breaks older installs with
-        # "version `GLIBCXX_...' not found" / "version `Qt_6...' not found";
-        # the ABI check below fails the build if that ever creeps back.
-        fedora: [44, 45]
+        # Single oldest-supported baseline: Fedora 44 (fooyin 0.14.1 headers,
+        # Qt 6.11). The plugin/2 ABI loads in fooyin 0.16 (native Fedora 45 and
+        # the Flatpak, whose KDE 6.11 runtime is the binding ceiling). Fedora 45
+        # is not built: it now ships Qt 6.12, above that ceiling, so its artifact
+        # would fail to load in the Flatpak (issue #4). Re-add a newer Fedora
+        # when the Flatpak runtime baseline moves past Qt 6.11; the ABI check
+        # below fails the build if symbol versions ever creep past the baseline.
+        fedora: [44]
     container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
     steps:
       - name: Install build dependencies
@@ -68,8 +68,8 @@ jobs:
           path: build/fyplugin_foonic.so
           if-no-files-found: error
 
-      - name: Attach baseline build to release
-        if: startsWith(github.ref, 'refs/tags/') && matrix.fedora == 44
+      - name: Attach build to release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           prerelease: false
